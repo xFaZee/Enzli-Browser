@@ -1,0 +1,1790 @@
+mod adblock;
+mod ghost;
+mod osint;
+mod layout;
+mod backdrop;
+mod view;
+static POPUP_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static ZAP: Mutex<()> = Mutex::new(());
+use std::sync::atomic::Ordering::SeqCst;
+mod vault;
+use serde::{Deserialize, Serialize};
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::sync::Mutex;
+use sysinfo::System;
+use tauri::webview::WebviewBuilder;
+use tauri::{Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl};
+
+pub fn dlog(msg: &str) {
+    if let Ok(mut f) = OpenOptions::new()
+        .create(true).append(true)
+        .open(std::env::temp_dir().join("enzli_debug.log"))
+    {
+        let _ = writeln!(f, "{}", msg);
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct PrivacyConfig {
+    proxy: String,
+    proxy_user: String,
+    proxy_pass: String,
+    block_webrtc: bool,
+    block_trackers: bool,
+    strip_referrer: bool,
+    https_only: bool,
+    doh_url: String,
+    download_dir: String,
+    zoom: f64,
+    top_height: f64,
+    #[serde(default)]
+    extensions: Vec<String>,
+}
+
+impl Default for PrivacyConfig {
+    fn default() -> Self {
+        Self {
+            proxy: String::new(),
+            proxy_user: String::new(),
+            proxy_pass: String::new(),
+            block_webrtc: true,
+            block_trackers: true,
+            strip_referrer: false,
+            https_only: false,
+            doh_url: String::new(),
+            download_dir: String::new(),
+            zoom: 1.0,
+            top_height: 50.0,
+            extensions: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, Default)]
+struct DownloadItem {
+    id: String,
+    name: String,
+    url: String,
+    path: String,
+    status: String,
+    time: String,
+    received: u64,
+    total: u64,
+    speed: String,
+}
+struct AppState {
+    sys: Mutex<System>,
+    cfg: Mutex<PrivacyConfig>,
+    active_tab: Mutex<Option<String>>,
+    split_tab: Mutex<Option<String>>,
+    tab_last_used: Mutex<std::collections::HashMap<String, std::time::Instant>>,
+    mem_saver_secs: Mutex<u64>,
+    plugins: Mutex<Vec<String>>,
+    wv_gen: Mutex<u32>,
+    hidden: Mutex<bool>,
+    downloads: Mutex<Vec<DownloadItem>>,
+    zapret_pid: Mutex<Option<u32>>,
+    cancel_downloads: Mutex<std::collections::HashSet<String>>,
+    pending_confirm: Mutex<std::collections::HashMap<String, Option<String>>>,
+}
+
+#[tauri::command]
+async fn fetch_suggestions(q: String) -> Vec<String> {
+    let clean = q.trim().to_string();
+    if clean.len() < 2 { return vec![]; }
+    let enc: String = url::form_urlencoded::byte_serialize(clean.as_bytes()).collect();
+    let base = concat!("https://duckduckgo.com", "/ac/", "?q=");
+    let url = format!("{}{}&type=list", base, enc);
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        use std::os::windows::process::CommandExt;
+        let ps = format!(
+            "[Console]::OutputEncoding=[Text.Encoding]::UTF8;(Invoke-WebRequest -Uri '{}' -UserAgent 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36' -UseBasicParsing -TimeoutSec 3).Content",
+            url
+        );
+        std::process::Command::new("powershell")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
+            .creation_flags(0x08000000)
+            .output().ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+    }).await.ok().flatten();
+    if let Some(body) = res {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&body) {
+            if let Some(arr) = val.get(1).and_then(|v| v.as_array()) {
+                return arr.iter().filter_map(|x| x.as_str().map(String::from)).take(6).collect();
+            }
+        }
+    }
+    vec![]
+}
+#[tauri::command]
+fn log_ui(msg: String) { dlog(&format!("UI: {}", msg)); }
+
+#[derive(Serialize)]
+struct SystemStats {
+    cpu_percent: f32,
+    ram_used_gb: f32,
+    ram_total_gb: f32,
+    ram_percent: f32,
+    tabs_count: usize,
+    webview_ram_mb: u64,
+    active_labels: Vec<String>,
+}
+
+#[tauri::command]
+async fn get_system_stats(app: tauri::AppHandle) -> SystemStats {
+    let state = app.state::<AppState>();
+    let mut sys = state.sys.lock().unwrap();
+    sys.refresh_cpu_usage();
+    sys.refresh_memory();
+    sys.refresh_processes(sysinfo::ProcessesToUpdate::All, false);
+    let total = sys.total_memory() as f32 / 1_073_741_824.0;
+    let used = sys.used_memory() as f32 / 1_073_741_824.0;
+    let my_pid = sysinfo::Pid::from_u32(std::process::id());
+    let mut tree_pids = std::collections::HashSet::new();
+    tree_pids.insert(my_pid);
+    for _ in 0..3 {
+        let cur: Vec<sysinfo::Pid> = tree_pids.iter().copied().collect();
+        for (pid, proc) in sys.processes() {
+            if let Some(ppid) = proc.parent() {
+                if cur.contains(&ppid) {
+                    tree_pids.insert(*pid);
+                }
+            }
+        }
+    }
+    let mut wv_bytes: u64 = 0;
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        #[derive(Default)]
+        struct ProcessMemoryCountersEx {
+            cb: u32,
+            page_fault_count: u32,
+            peak_working_set_size: usize,
+            working_set_size: usize,
+            quota_peak_paged_pool_usage: usize,
+            quota_paged_pool_usage: usize,
+            quota_peak_non_paged_pool_usage: usize,
+            quota_non_paged_pool_usage: usize,
+            pagefile_usage: usize,
+            peak_pagefile_usage: usize,
+            private_usage: usize,
+        }
+        #[link(name = "psapi")]
+        extern "system" {
+            fn GetProcessMemoryInfo(
+                process: *mut core::ffi::c_void,
+                ppsmemcounters: *mut ProcessMemoryCountersEx,
+                cb: u32,
+            ) -> i32;
+        }
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+        for pid in &tree_pids {
+            unsafe {
+                if let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid.as_u32()) {
+                    let mut pmc = ProcessMemoryCountersEx {
+                        cb: std::mem::size_of::<ProcessMemoryCountersEx>() as u32,
+                        ..Default::default()
+                    };
+                    if GetProcessMemoryInfo(h.0, &mut pmc, pmc.cb) != 0 {
+                        wv_bytes += pmc.private_usage as u64;
+                    }
+                    let _ = CloseHandle(h);
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    for pid in &tree_pids {
+        if let Some(proc) = sys.process(*pid) {
+            wv_bytes += proc.memory();
+        }
+    }
+    let active_labels: Vec<String> = app
+        .webviews().keys().filter(|k| k.starts_with("tab-")).cloned().collect();
+    let tabs_count = active_labels.len();
+    SystemStats {
+        cpu_percent: sys.global_cpu_usage(),
+        ram_used_gb: (used * 10.0).round() / 10.0,
+        ram_total_gb: (total * 10.0).round() / 10.0,
+        ram_percent: if total > 0.0 { (used / total) * 100.0 } else { 0.0 },
+        tabs_count,
+        webview_ram_mb: wv_bytes / 1_048_576,
+        active_labels,
+    }
+}
+
+#[tauri::command]
+fn suspend_tab_webview(app: tauri::AppHandle, label: String) -> Result<(), String> {
+    if label.starts_with("tab-") {
+        if let Some(wv) = app.get_webview(&label) {
+            let _ = wv.close();
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn suspend_all_webviews(app: tauri::AppHandle) -> Result<(), String> {
+    let labels: Vec<String> = app
+        .webviews().keys().filter(|k| k.starts_with("tab-")).cloned().collect();
+    for l in labels {
+        if let Some(wv) = app.get_webview(&l) {
+            let _ = wv.close();
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn pick_background_file() -> Option<String> {
+    rfd::FileDialog::new()
+        .add_filter("Media", &["png", "jpg", "jpeg", "webp", "gif", "mp4", "webm"])
+        .pick_file().map(|p| p.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn pick_download_folder() -> Option<String> {
+    rfd::FileDialog::new().pick_folder().map(|p| p.to_string_lossy().to_string())
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+struct ExtensionInfo {
+    id: String, name: String, version: String,
+    kind: String, enabled: bool, description: String,
+}
+
+#[tauri::command]
+fn get_rust_plugins() -> Vec<ExtensionInfo> {
+    vec![
+        ExtensionInfo {
+            id: "rust-adblock".into(), name: "Enzli Shield (uBlock Engine)".into(),
+            version: "1.0.0".into(), kind: "rust".into(), enabled: true,
+            description: "Сетевой и косметический блокировщик рекламы на базах uBlock Origin uAssets".into(),
+        },
+        ExtensionInfo {
+            id: "rust-fp".into(), name: "Fingerprint Guard".into(),
+            version: "1.0.0".into(), kind: "rust".into(), enabled: false,
+            description: "Спуфинг Canvas и WebGL отпечатков".into(),
+        },
+    ]
+}
+
+#[tauri::command]
+fn set_rust_plugins(state: tauri::State<'_, AppState>, ids: Vec<String>) {
+    *state.plugins.lock().unwrap() = ids;
+}
+
+#[tauri::command]
+fn pick_chrome_extension_folder() -> Result<Option<ExtensionInfo>, String> {
+    let Some(dir) = rfd::FileDialog::new().pick_folder() else { return Ok(None); };
+    let manifest = dir.join("manifest.json");
+    let raw = std::fs::read_to_string(&manifest)
+        .map_err(|_| "В выбранной папке нет manifest.json".to_string())?;
+    let val: serde_json::Value = serde_json::from_str(&raw)
+        .map_err(|_| "Некорректный manifest.json".to_string())?;
+    let name = val.get("name").and_then(|v| v.as_str()).unwrap_or("Extension").to_string();
+    let version = val.get("version").and_then(|v| v.as_str()).unwrap_or("1.0").to_string();
+    let description = val.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    Ok(Some(ExtensionInfo {
+        id: dir.to_string_lossy().to_string(),
+        name, version, kind: "chrome".into(), enabled: true, description,
+    }))
+}
+
+#[tauri::command]
+fn check_proxy(proxy: String) -> Result<(), String> {
+    let addr = proxy.trim()
+        .trim_start_matches("http://")
+        .trim_start_matches("https://")
+        .trim_start_matches("socks5://");
+    if addr.is_empty() { return Ok(()); }
+    use std::net::ToSocketAddrs;
+    let mut addrs = addr.to_socket_addrs()
+        .map_err(|_| "Неверный формат адреса прокси".to_string())?;
+    let sock = addrs.next().ok_or("Не удалось разрешить адрес")?;
+    std::net::TcpStream::connect_timeout(&sock, std::time::Duration::from_secs(2))
+        .map(|_| ())
+        .map_err(|_| "Прокси-сервер недоступен".to_string())
+}
+
+#[tauri::command]
+fn clear_browser_data(
+    app: tauri::AppHandle,
+    cookies: Option<bool>,
+    cache: Option<bool>,
+    passwords: Option<bool>,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let c_all = cookies.is_none() && cache.is_none() && passwords.is_none();
+        let do_cookies = c_all || cookies.unwrap_or(false);
+        let do_cache = c_all || cache.unwrap_or(false);
+        let do_pass = c_all || passwords.unwrap_or(false);
+        let mut targets: Vec<String> = vec!["ui".into()];
+        if let Some(tab) = app.webviews().keys().find(|k| k.starts_with("tab-")).cloned() {
+            targets.push(tab);
+        }
+        for lbl in targets {
+            if let Some(wv) = app.get_webview(&lbl) {
+                let _ = wv.with_webview(move |platform| {
+                    use webview2_com::Microsoft::Web::WebView2::Win32::{
+                        ICoreWebView2Profile2, ICoreWebView2_13,
+                        COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_DOM_STORAGE,
+                        COREWEBVIEW2_BROWSING_DATA_KINDS_COOKIES,
+                        COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE,
+                        COREWEBVIEW2_BROWSING_DATA_KINDS_GENERAL_AUTOFILL,
+                        COREWEBVIEW2_BROWSING_DATA_KINDS_PASSWORD_AUTOSAVE,
+                    };
+                    use windows::core::Interface;
+                    unsafe {
+                        let c = platform.controller().CoreWebView2();
+                        if let Ok(wv13) = c.and_then(|x| x.cast::<ICoreWebView2_13>()) {
+                            if let Ok(p2) = wv13.Profile().and_then(|p| p.cast::<ICoreWebView2Profile2>()) {
+                                if c_all {
+                                    let _ = p2.ClearBrowsingDataAll(None);
+                                    return;
+                                }
+                                let mut kinds = COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_DOM_STORAGE;
+                                if !do_cookies {
+                                    kinds = std::mem::zeroed();
+                                } else {
+                                    kinds |= COREWEBVIEW2_BROWSING_DATA_KINDS_COOKIES;
+                                }
+                                if do_cache {
+                                    kinds |= COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE;
+                                }
+                                if do_pass {
+                                    kinds |= COREWEBVIEW2_BROWSING_DATA_KINDS_PASSWORD_AUTOSAVE
+                                        | COREWEBVIEW2_BROWSING_DATA_KINDS_GENERAL_AUTOFILL;
+                                }
+                                let _ = p2.ClearBrowsingData(kinds, None);
+                            }
+                        }
+                    }
+                });
+            }
+        }
+    }
+    Ok(())
+}
+#[tauri::command]
+async fn get_site_icon(domain: String) -> Option<String> {
+    let clean = domain.trim().to_string();
+    if clean.is_empty() { return None; }
+    tauri::async_runtime::spawn_blocking(move || {
+        use std::os::windows::process::CommandExt;
+        let base = concat!("https://duckduckgo.com", "/ip3/");
+        let url = format!("{}{}.ico", base, clean);
+        let ps = format!(
+            "$b=(Invoke-WebRequest -Uri '{}' -UserAgent 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36' -UseBasicParsing -TimeoutSec 2).Content;[Convert]::ToBase64String($b)",
+            url
+        );
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
+            .creation_flags(0x08000000).output().ok()?;
+        let b64 = String::from_utf8(out.stdout).ok()?.trim().to_string();
+        if b64.len() > 40 { Some(format!("data:image/x-icon;base64,{}", b64)) } else { None }
+    }).await.ok().flatten()
+}
+fn content_rect(win: &tauri::Window, top_h: f64) -> (f64, f64, f64, f64) {
+    let scale = win.scale_factor().unwrap_or(1.0);
+    let size = win
+        .inner_size()
+        .map(|s| s.to_logical::<f64>(scale))
+        .unwrap_or(tauri::LogicalSize::new(1280.0, 800.0));
+    let y = if top_h <= 0.0 { 0.0 } else { top_h.max(36.0) };
+    let h = (size.height - y).max(100.0);
+    (0.0, y, size.width, h)
+}
+
+#[tauri::command]
+fn set_privacy_config(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    cfg: PrivacyConfig,
+) {
+    let old = state.cfg.lock().unwrap().clone();
+    *state.cfg.lock().unwrap() = cfg.clone();
+    let net_changed = old.proxy != cfg.proxy
+        || old.doh_url != cfg.doh_url
+        || old.block_webrtc != cfg.block_webrtc
+        || old.strip_referrer != cfg.strip_referrer
+        || old.block_trackers != cfg.block_trackers
+        || old.extensions != cfg.extensions;
+    if net_changed {
+        *state.wv_gen.lock().unwrap() += 1;
+        let tabs: Vec<String> = app
+            .webviews().keys().filter(|k| k.starts_with("tab-")).cloned().collect();
+        for lbl in tabs {
+            if let Some(wv) = app.get_webview(&lbl) {
+                let _ = wv.close();
+            }
+        }
+    }
+    layout::apply(&app);
+    let _ = app.emit("layout-stale", ());
+}
+fn ensure_tab_wv(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    label: &str,
+    target: &str,
+) {
+    if app.get_webview(label).is_some() { return; }
+    let Some(win) = app.get_window("main") else { return; };
+    let cfg = state.cfg.lock().unwrap().clone();
+    let mut final_target = target.to_string();
+    if cfg.https_only && final_target.starts_with("http://") {
+        final_target = format!("https://{}", &final_target[7..]);
+    }
+    let mut args: Vec<String> = Vec::new();
+    if !cfg.proxy.trim().is_empty() {
+        args.push(format!("--proxy-server={}", cfg.proxy.trim()));
+    }
+    if cfg.block_webrtc {
+        args.push(
+            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp".into()
+        );
+        args.push("--enforce-webrtc-ip-permission-check".into());
+    }
+    if cfg.strip_referrer {
+        args.push("--no-referrers".into());
+    }
+    if !cfg.doh_url.trim().is_empty() {
+        let base = cfg.doh_url.trim().trim_end_matches('/');
+        args.push("--dns-over-https-mode=secure".into());
+        args.push(format!("--dns-over-https-templates={}/dns-query", base));
+    }
+    let parsed = url::Url::parse(&final_target)
+        .unwrap_or_else(|_| url::Url::parse("https://duckduckgo.com").unwrap());
+    let (x, y, w, h) = content_rect(&win, cfg.top_height * view::zoom(app));
+    let app_title = app.clone();
+    let lbl_title = label.to_string();
+    let app_nav = app.clone();
+    let lbl_nav = label.to_string();
+    let app_ld = app.clone(); let lbl_ld = label.to_string();
+    let mut builder = WebviewBuilder::new(label, WebviewUrl::External(parsed)).on_page_load(move |wv, pl| { if let Ok(cur_u) = wv.url() { if cur_u.as_str() == pl.url().as_str() { let st = matches!(pl.event(), tauri::webview::PageLoadEvent::Started); let _ = app_ld.emit("tab-loading", serde_json::json!({ "label": lbl_ld, "loading": st })); } } })
+        .on_document_title_changed(move |_, title| {
+            if let Some(act) = title.strip_prefix("__ENZLI_HK__:") { let _ = app_title.emit("app-hotkey", act); return; } if let Some(ext_id) = title.strip_prefix("__ENZLI_EXT__:") { let _ = app_title.emit("cws-install-req", serde_json::json!({ "id": ext_id.trim() })); return; } if let Some(rest) = title.strip_prefix("__ENZLI_FIND__:") { let parts: Vec<&str> = rest.split(':').collect(); if parts.len() == 2 { let _ = app_title.emit("tab-find-res", serde_json::json!({ "act": parts[0].parse::<i32>().unwrap_or(0), "tot": parts[1].parse::<i32>().unwrap_or(0) })); } return; }
+            let _ = app_title.emit(
+                "tab-title",
+                serde_json::json!({ "label": lbl_title, "title": title })
+            );
+        })
+        .on_page_load(|wv, _| {
+            #[cfg(windows)]
+            let _ = wv.with_webview(|platform| unsafe {
+                if let Ok(core) = platform.controller().CoreWebView2() {
+                    if let Ok(settings) = core.Settings() {
+                        let _ = settings.SetAreDefaultContextMenusEnabled(true);
+                    }
+                }
+            });
+        })        .on_navigation(move |u| {
+            let s = u.to_string();
+            if let Some(ext_id) = s.strip_prefix("enzli-install://") {
+                let id_clean = ext_id.trim_matches('/').to_string();
+                let _ = app_nav.emit("cws-install-req", serde_json::json!({ "id": id_clean }));
+                let _ = app_nav.emit_to("ui", "cws-install-req", serde_json::json!({ "id": id_clean }));
+                return false;
+            }
+            let _ = app_nav.emit(
+                "tab-url",
+                serde_json::json!({ "label": lbl_nav, "url": s })
+            );
+            true
+        })
+        .on_new_window({
+            let app_nw = app.clone();
+            move |u, _| {
+                let s = u.to_string();
+                if s.starts_with("http://") || s.starts_with("https://") {
+                    let _ = app_nw.emit(
+                        "tab-open-new",
+                        serde_json::json!({ "url": s })
+                    );
+                }
+                tauri::webview::NewWindowResponse::Deny
+            }
+        })
+        .on_download({
+            let app_dl = app.clone();
+            let dl_dir = cfg.download_dir.clone();
+            move |_, event| {
+                use tauri::webview::DownloadEvent;
+                let st = app_dl.state::<AppState>();
+                match event {
+                    DownloadEvent::Requested { url, destination } => {
+                        let base = if !dl_dir.trim().is_empty() {
+                            std::path::PathBuf::from(dl_dir.trim())
+                        } else {
+                            std::env::var("USERPROFILE")
+                                .map(|u| std::path::PathBuf::from(u).join("Downloads"))
+                                .unwrap_or_else(|_| std::env::temp_dir())
+                        };
+                        let _ = std::fs::create_dir_all(&base);
+                        let fname = destination
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("download.bin")
+                            .to_string();
+                        if fname.to_ascii_lowercase().ends_with(".crx") {
+                            let cid: String = fname.chars().take(32).filter(|c| c.is_ascii_lowercase()).collect();
+                            if cid.len() == 32 {
+                                let signed_url = url.to_string();
+                                let app_cws = app_dl.clone();
+                                let _ = app_cws.emit("cws-install-progress", serde_json::json!({ "id": cid }));
+                                std::thread::spawn(move || {
+                                    use std::os::windows::process::CommandExt;
+                                    let ext_dir = std::env::var("LOCALAPPDATA")
+                                        .map(|d| std::path::PathBuf::from(d).join("Enzli").join("extensions"))
+                                        .unwrap_or_else(|_| std::env::temp_dir().join("enzli_ext"));
+                                    let _ = std::fs::create_dir_all(&ext_dir);
+                                    let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0); let crx_p = ext_dir.join(format!("{}_{}.crx", cid, ts));
+                                    let fallback_url = format!(
+                                        concat!(
+                                            "https://clients2.", "google.",
+                                            "com/service/update2/crx?response=redirect&os=win&arch=x64&os_arch=x86_64&nacl_arch=x86-64&prod=chromecrx&prodchannel=unknown&prodversion=134.0.0.0&acceptformat=crx2,crx3&x=id%3D",
+                                            "{}", "%26uc"
+                                        ),
+                                        cid
+                                    );
+                                    for u in [&signed_url, &fallback_url] {
+                                        let _ = std::process::Command::new("curl.exe")
+                                            .args([
+                                                "-sSL", "--max-time", "20",
+                                                "-A", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
+                                                "-o", &crx_p.to_string_lossy(),
+                                                u,
+                                            ])
+                                            .creation_flags(0x08000000)
+                                            .output();
+                                        if crx_p.metadata().map(|m| m.len() > 256).unwrap_or(false) { break; }
+                                    }
+                                    match unpack_crx_to_json(&crx_p, &cid) {
+                                        Ok(info) => { let _ = app_cws.emit("cws-extension-installed", info); }
+                                        Err(err) => { let _ = app_cws.emit("cws-install-error", serde_json::json!({ "msg": format!("Ошибка CRX: {}", err) })); }
+                                    }
+                                });
+                                return false;
+                            }
+                        }
+                        let picked = rfd::FileDialog::new()
+                            .set_directory(&base)
+                            .set_file_name(&fname)
+                            .save_file();
+                        let Some(final_path) = picked else {
+                            return false;
+                        };
+                        if let Some(par) = final_path.parent() {
+                            let _ = std::fs::create_dir_all(par);
+                        }
+                        *destination = final_path.clone();
+                        let final_name = final_path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or(&fname)
+                            .to_string();
+                        let dl_id = format!(
+                            "dl-{}",
+                            std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_millis())
+                                .unwrap_or(0)
+                        );
+                        let item = DownloadItem {
+                            id: dl_id,
+                            name: final_name,
+                            url: url.to_string(),
+                            path: final_path.to_string_lossy().to_string(),
+                            status: "loading".into(),
+                            time: "сейчас".into(),
+                            received: 0,
+                            total: 0,
+                            speed: String::new(),
+                        };
+                        {
+                            let mut list = st.downloads.lock().unwrap();
+                            list.insert(0, item.clone());
+                            list.truncate(100);
+                        }
+                        let _ = app_dl.emit("tab-download", &item);
+                        let _ = app_dl.emit_to("ui", "tab-download", &item);
+                        true
+                    }
+                    DownloadEvent::Finished { url, path, success } => {
+                        let p_str = path
+                            .map(|p| p.to_string_lossy().to_string())
+                            .unwrap_or_default();
+                        let u_str = url.to_string();
+                        {
+                            let mut list = st.downloads.lock().unwrap();
+                            if let Some(it) = list.iter_mut().find(|d| {
+                                d.status == "loading"
+                                    && (d.path == p_str || d.url == u_str || !p_str.is_empty())
+                            }) {
+                                if it.status != "canceled" {
+                                    it.status = if success { "done" } else { "error" }.into();
+                                    it.speed = String::new();
+                                    if success && it.total > 0 {
+                                        it.received = it.total;
+                                    }
+                                    if !p_str.is_empty() {
+                                        it.path = p_str.clone();
+                                    }
+                                }
+                            }
+                        }
+                        if p_str.to_ascii_lowercase().ends_with(".zip") && p_str.contains("extensions") {
+                            if !success {
+                                let _ = app_dl.emit("cws-install-error", serde_json::json!({ "msg": "Сброс соединения Google — включите Zapret в меню расширений" }));
+                            } else {
+                                let crx_p = std::path::PathBuf::from(&p_str);
+                                if let Some(stem) = crx_p.file_stem().and_then(|s| s.to_str()) {
+                                    let cid = stem.to_string();
+                                    let app_cws = app_dl.clone();
+                                    std::thread::spawn(move || {
+                                        match unpack_crx_to_json(&crx_p, &cid) {
+                                            Ok(info) => { let _ = app_cws.emit("cws-extension-installed", info); }
+                                            Err(err) => { let _ = app_cws.emit("cws-install-error", serde_json::json!({ "msg": err })); }
+                                        }
+                                    });
+                                }
+                            }
+                        }
+                        true
+                    }
+                    _ => true,
+                }
+            }
+        });
+    let valid_exts: Vec<String> = cfg
+        .extensions
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && std::path::Path::new(s).join("manifest.json").exists())
+        .collect();
+    if !args.is_empty() || !valid_exts.is_empty() {
+        let dir = std::env::temp_dir().join("enzli_wv_custom");
+        let _ = std::fs::create_dir_all(&dir);
+        builder = builder.data_directory(dir).browser_extensions_enabled(true);
+    }
+    if !args.is_empty() {
+        builder = builder.additional_browser_args(&args.join(" "));
+    }
+    let mut init_js = String::new();
+    let shield_on = state.plugins.lock().unwrap().iter().any(|x| x == "rust-adblock");
+    if shield_on {
+        let css = app.state::<adblock::AdblockState>().cosmetic_css.lock().unwrap().clone();
+        if !css.is_empty() {
+            let css_json = serde_json::to_string(&css).unwrap_or_else(|_| "\"\"".into());
+            init_js.push_str(&format!(
+                "(()=>{{const s=document.createElement('style');s.textContent={};(document.head||document.documentElement).appendChild(s);}})();",
+                css_json
+            ));
+        }
+    }
+    if !cfg.proxy_user.is_empty() { init_js.push_str(&format!("window.__enzliProxyAuth={{u:{:?},p:{:?}}};", cfg.proxy_user, cfg.proxy_pass)); }
+    let ghost_js = app.state::<ghost::GhostState>().build_init_script();
+    if !ghost_js.is_empty() { init_js.push_str(&ghost_js); }
+        init_js.push_str(
+        "(()=>{document.addEventListener('keydown',e=>{\
+        if(e.key==='F5'){e.preventDefault();document.title='__ENZLI_HK__:reload';return;}\
+        if(!(e.ctrlKey||e.metaKey)&&!(e.altKey&&e.code==='KeyD'))return;\
+        const k=e.code;let act='';\
+        if(e.altKey&&k==='KeyD')act='focus_addr';\
+        else if(k==='KeyT'&&e.shiftKey)act='reopen_tab';\
+        else if(k==='KeyT')act='new_tab';\
+        else if(k==='KeyW')act='close_tab';\
+        else if(k==='KeyF')act='find';else if(k==='KeyL')act='focus_addr';\
+        else if(k==='KeyR')act='reload';\
+        else if(k==='KeyH')act='history';\
+        else if(k==='KeyJ')act='downloads';\
+        else if(k==='Tab')act=e.shiftKey?'prev_tab':'next_tab';\
+        if(act){e.preventDefault();e.stopPropagation();document.title='__ENZLI_HK__:'+act;if(location.hostname.endsWith('google.com')&&location.href.includes('webstore')&&!window.__enzliCwsCln){window.__enzliCwsCln=setInterval(()=>{document.querySelectorAll('[role=alert],[role=status]').forEach(el=>{if(/Download canceled|произошла ошибка/i.test(el.textContent||''))el.style.display='none';});},250);}}},true);if(location.hostname.endsWith('google.com')&&location.href.includes('webstore')&&!window.__enzliCwsCln){window.__enzliCwsCln=setInterval(()=>{document.querySelectorAll('[role=alert],[role=status]').forEach(el=>{if(/Download canceled|произошла ошибка/i.test(el.textContent||''))el.style.display='none';});},200);}})();"
+    );
+        if !init_js.is_empty() {
+        builder = builder.initialization_script(&init_js);
+    }
+    if let Ok(wv) = win.add_child(
+        builder,
+        LogicalPosition::new(x, y),
+        LogicalSize::new(w, h),
+    ) {
+        #[cfg(windows)]
+        {
+            let app_tr = app.clone();
+            let _ = wv.with_webview(move |platform| {
+                use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_4;
+                use webview2_com::{
+                    BytesReceivedChangedEventHandler, DownloadStartingEventHandler,
+                };
+                use windows::core::Interface;
+                unsafe {
+                    let Ok(core) = platform.controller().CoreWebView2() else { return; };
+                    if app_tr.state::<AppState>().plugins.lock().unwrap().iter().any(|x| x == "rust-adblock") {
+                        use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2_2, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL};
+                        use webview2_com::WebResourceRequestedEventHandler;
+                        use windows::core::{HSTRING, PCWSTR};
+                        let _ = core.AddWebResourceRequestedFilter(&HSTRING::from("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+                        let app_req = app_tr.clone();
+                        let core_req = core.clone();
+                        let mut r_tok = 0i64;
+                        let rh = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+                            let Some(args) = args else { return Ok(()); };
+                            let Ok(req) = args.Request() else { return Ok(()); };
+                            let mut uri_ptr = windows::core::PWSTR::null();
+                            if req.Uri(&mut uri_ptr).is_ok() && !uri_ptr.is_null() {
+                                let uri_str = uri_ptr.to_string().unwrap_or_default();
+                                if uri_str.contains(".googlevideo.com/videoplayback") { return Ok(()); }
+                                if let Some(dom) = app_req.state::<adblock::AdblockState>().is_blocked(&uri_str) {
+                                    app_req.state::<adblock::AdblockState>().record_block(dom);
+                                    if let Ok(env) = core_req.cast::<ICoreWebView2_2>().and_then(|c2| c2.Environment()) {
+                                        if let Ok(resp) = env.CreateWebResourceResponse(None, 403, &HSTRING::from("Blocked by Enzli Shield"), PCWSTR::null()) {
+                                            let _ = args.SetResponse(&resp);
+                                        }
+                                    }
+                                }
+                            }
+                            Ok(())
+                        }));
+                        let _ = core.add_WebResourceRequested(&rh, &mut r_tok);
+                    }
+                    let Ok(wv4) = core.cast::<ICoreWebView2_4>() else { return; };
+                    let mut tok = 0i64;
+                    let h = DownloadStartingEventHandler::create(Box::new(move |_, args| {
+                        let Some(args) = args else { return Ok(()); };
+                        let Ok(op) = args.DownloadOperation() else { return Ok(()); };
+                        let mut tot = 0i64;
+                        let _ = op.TotalBytesToReceive(&mut tot);
+                        let app_b = app_tr.clone();
+                        let op_b = op.clone();
+                        let last_t = std::sync::Mutex::new(std::time::Instant::now());
+                        let last_b = std::sync::Mutex::new(0u64);
+                        let mut b_tok = 0i64;
+                        let bh = BytesReceivedChangedEventHandler::create(Box::new(move |_, _| {
+                            let st = app_b.state::<AppState>();
+                            let mut rec = 0i64;
+                            let _ = op_b.BytesReceived(&mut rec);
+                            let mut t_now = 0i64;
+                            let _ = op_b.TotalBytesToReceive(&mut t_now);
+                            let rec_u = rec.max(0) as u64;
+                            let tot_u = t_now.max(tot).max(0) as u64;
+                            let mut lt = last_t.lock().unwrap();
+                            let mut lb = last_b.lock().unwrap();
+                            let dt = lt.elapsed().as_secs_f64();
+                            let mut spd = String::new();
+                            if dt >= 0.4 {
+                                let mb = (rec_u.saturating_sub(*lb) as f64) / 1_048_576.0 / dt;
+                                spd = format!("{:.1} МБ/с", mb);
+                                *lt = std::time::Instant::now();
+                                *lb = rec_u;
+                            }
+                            let mut list = st.downloads.lock().unwrap();
+                            if let Some(it) = list.iter_mut().find(|d| d.status == "loading") {
+                                if st.cancel_downloads.lock().unwrap().contains(&it.id) {
+                                    let _ = op_b.Cancel();
+                                    it.status = "canceled".into();
+                                    return Ok(());
+                                }
+                                it.received = rec_u;
+                                it.total = tot_u;
+                                if !spd.is_empty() {
+                                    it.speed = spd;
+                                }
+                            }
+                            Ok(())
+                        }));
+                        let _ = op.add_BytesReceivedChanged(&bh, &mut b_tok);
+                        Ok(())
+                    }));
+                    let _ = wv4.add_DownloadStarting(&h, &mut tok);
+                }
+            });
+        }
+        view::hook(app, &wv);
+        #[cfg(windows)]
+        for dir in valid_exts {
+            let _ = wv.with_webview(move |p| unsafe {
+                use webview2_com::{ProfileAddBrowserExtensionCompletedHandler, Microsoft::Web::WebView2::Win32::{ICoreWebView2_13, ICoreWebView2Profile7}};
+                use windows::core::{Interface, HSTRING};
+                let Ok(p7) = p.controller().CoreWebView2().and_then(|c| c.cast::<ICoreWebView2_13>())
+                    .and_then(|c| c.Profile()).and_then(|p| p.cast::<ICoreWebView2Profile7>()) else { return };
+                let done = ProfileAddBrowserExtensionCompletedHandler::create(Box::new(|_, _| Ok(())));
+                let _ = p7.AddBrowserExtension(&HSTRING::from(dir.as_str()), &done);
+            });
+        }
+        #[cfg(windows)]
+        {
+            let (app_f, lbl_f) = (app.clone(), label.to_string());
+            let _ = wv.with_webview(move |p| unsafe {
+                let h = webview2_com::FocusChangedEventHandler::create(Box::new(move |_, _| {
+                    let _ = app_f.emit("pane-focus", &lbl_f);
+                    Ok(())
+                }));
+                let mut tok = 0i64;
+                let _ = p.controller().add_GotFocus(&h, &mut tok);
+            });
+        }
+    }
+}
+
+#[tauri::command]
+fn set_webview_hidden(app: tauri::AppHandle, hidden: bool) {
+    *app.state::<AppState>().hidden.lock().unwrap() = hidden;
+    layout::apply(&app);
+}
+
+#[tauri::command]
+fn confirm_download(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    path: Option<String>,
+) {
+    state.pending_confirm.lock().unwrap().insert(id, path);
+}
+
+#[tauri::command]
+fn cancel_download(state: tauri::State<'_, AppState>, id: String) {
+    state.cancel_downloads.lock().unwrap().insert(id.clone());
+    state.pending_confirm.lock().unwrap().insert(id.clone(), None);
+    let mut list = state.downloads.lock().unwrap();
+    if let Some(it) = list.iter_mut().find(|d| d.id == id) {
+        it.status = "canceled".into();
+        it.speed = String::new();
+    }
+}
+
+#[tauri::command]
+fn get_downloads(state: tauri::State<'_, AppState>) -> Vec<DownloadItem> {
+    state.downloads.lock().unwrap().clone()
+}
+
+#[tauri::command]
+async fn open_extension_popup(
+    app: tauri::AppHandle,
+    path: String,
+    page: String,
+    ext_id: String,
+) -> Result<(), String> {
+    let pgen = POPUP_GEN.fetch_add(1, SeqCst) + 1;
+    let dir_root = std::path::PathBuf::from(path.trim());
+    let mf_json = std::fs::read_to_string(dir_root.join("manifest.json"))
+        .unwrap_or_else(|_| "{}".into());
+    let page_str = page.trim_start_matches('/').to_string();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")
+        .map_err(|e| e.to_string())?;
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        let _ = listener.set_nonblocking(true);
+        let start = std::time::Instant::now();
+        while POPUP_GEN.load(SeqCst) == pgen && start.elapsed().as_secs() < 600 {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let root = dir_root.clone();
+                std::thread::spawn(move || {
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(3)));
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    if n == 0 { return; }
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let raw_path = req
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().nth(1))
+                        .unwrap_or("/");
+                    let clean_rel = raw_path
+                        .split('?')
+                        .next()
+                        .unwrap_or("/")
+                        .trim_start_matches('/');
+                    let file_path = if clean_rel.is_empty() {
+                        root.join("index.html")
+                    } else {
+                        root.join(clean_rel)
+                    };
+                    let safe = root.canonicalize().ok().zip(file_path.canonicalize().ok())
+                        .is_some_and(|(r, f)| f.starts_with(r) && f.is_file());
+                    let (status, mime, body) = if safe {
+                        let ext = file_path
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .unwrap_or("")
+                            .to_ascii_lowercase();
+                        let m = match ext.as_str() {
+                            "html" => "text/html; charset=utf-8",
+                            "js" | "mjs" => "application/javascript; charset=utf-8",
+                            "css" => "text/css; charset=utf-8",
+                            "json" => "application/json; charset=utf-8",
+                            "svg" => "image/svg+xml",
+                            "png" => "image/png",
+                            "jpg" | "jpeg" => "image/jpeg",
+                            "woff2" => "font/woff2",
+                            _ => "application/octet-stream",
+                        };
+                        let data = std::fs::read(&file_path).unwrap_or_default();
+                        ("200 OK", m, data)
+                    } else {
+                        ("404 Not Found", "text/plain", b"Not found".to_vec())
+                    };
+                    let hdr = format!(
+                        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        status, mime, body.len()
+                    );
+                    let _ = stream.write_all(hdr.as_bytes());
+                    let _ = stream.write_all(&body);
+                });
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+        }
+    });
+
+    let id_key = if ext_id.trim().is_empty() {
+        "ext".to_string()
+    } else {
+        ext_id.trim().to_string()
+    };
+    let slash = char::from(47);
+    let base_origin = format!("http:{}{}127.0.0.1:{}", slash, slash, port);
+    let full_url = format!("{}{}{}", base_origin, slash, page_str);
+
+        let read_loc = |lang: &str| -> serde_json::Value {
+        std::fs::read_to_string(std::path::Path::new(path.trim()).join("_locales").join(lang).join("messages.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(|| serde_json::json!({}))
+    };
+    let loc_ru = read_loc("ru").to_string();
+    let loc_en = read_loc("en").to_string();
+    let cur_tab_url = app.state::<AppState>().active_tab.lock().unwrap().clone()
+        .and_then(|l| app.get_webview(&l))
+        .and_then(|w| w.url().ok())
+        .map(|u| u.to_string())
+        .unwrap_or_else(|| "https://google.com".into());
+
+    let polyfill = format!(
+        "(()=>{{const pfx='enzli_ext_{}_';const orig={:?};const mf={};const lRu={};const lEn={};const tabUrl={:?};window.chrome=window.chrome||{{}};\
+        const ev=()=>({{addListener:()=>{{}},removeListener:()=>{{}},hasListener:()=>false,hasListeners:()=>false}});\
+        const noop=()=>{{}};const asyncOk=(v={{}})=>((_,cb)=>{{cb&&cb(v);return Promise.resolve(v);}});\
+        chrome.i18n={{getMessage:(k,sub)=>{{const m=(lRu[k]||lEn[k]);if(!m||!m.message)return '';let s=m.message;if(sub){{const a=Array.isArray(sub)?sub:[sub];a.forEach((v,i)=>{{s=s.replace(new RegExp('\\\\$'+(i+1),'g'),String(v));}});}}return s;}},getUILanguage:()=>'ru',getAcceptLanguages:cb=>{{cb&&cb(['ru','en']);return Promise.resolve(['ru','en']);}},detectLanguage:asyncOk({{languages:[]}})}};\
+        chrome.runtime={{id:{:?},getManifest:()=>mf,getURL:p=>orig+'/'+(p||'').replace(/^\\/+/, ''),connect:()=>({{name:'port',postMessage:noop,disconnect:noop,onMessage:ev(),onDisconnect:ev()}}),sendMessage:asyncOk({{}}),openOptionsPage:noop,setUninstallURL:noop,getPlatformInfo:asyncOk({{os:'win',arch:'x86-64'}}),onMessage:ev(),onConnect:ev(),onInstalled:ev(),onStartup:ev()}};\
+        chrome.extension={{getURL:p=>chrome.runtime.getURL(p),getBackgroundPage:()=>null,getViews:()=>[],inIncognitoContext:false}};\
+        const stArea={{get:(k,cb)=>{{const r={{}};const keys=!k?Object.keys(localStorage).filter(x=>x.startsWith(pfx)).map(x=>x.slice(pfx.length)):Array.isArray(k)?k:(typeof k==='string'?[k]:Object.keys(k));keys.forEach(x=>{{try{{const v=localStorage.getItem(pfx+x);if(v!==null)r[x]=JSON.parse(v);else if(k&&typeof k==='object'&&!Array.isArray(k))r[x]=k[x];}}catch(e){{}}}});cb&&cb(r);return Promise.resolve(r);}},set:(o,cb)=>{{Object.entries(o||{{}}).forEach(([k,v])=>localStorage.setItem(pfx+k,JSON.stringify(v)));cb&&cb();return Promise.resolve();}},remove:(k,cb)=>{{(Array.isArray(k)?k:[k]).forEach(x=>localStorage.removeItem(pfx+x));cb&&cb();return Promise.resolve();}},clear:cb=>{{cb&&cb();return Promise.resolve();}},onChanged:ev()}};\
+        chrome.storage={{local:stArea,sync:stArea,session:stArea,managed:stArea,onChanged:ev()}};\
+        const tabObj=[{{id:1,index:0,windowId:1,active:true,highlighted:true,url:tabUrl,title:document.title||'Tab',status:'complete'}}];\
+        chrome.tabs={{query:(_,cb)=>{{cb&&cb(tabObj);return Promise.resolve(tabObj);}},get:asyncOk(tabObj[0]),create:o=>{{if(o&&o.url)window.open(o.url,'_blank');return Promise.resolve(tabObj[0]);}},update:asyncOk(tabObj[0]),sendMessage:asyncOk({{}}),reload:noop,onUpdated:ev(),onRemoved:ev(),onActivated:ev()}};\
+        chrome.windows={{getCurrent:asyncOk({{id:1,focused:true,type:'normal'}}),getLastFocused:asyncOk({{id:1,focused:true}}),onFocusChanged:ev()}};\
+        const actObj={{setIcon:asyncOk(),setBadgeText:asyncOk(),setBadgeBackgroundColor:asyncOk(),setTitle:asyncOk(),setPopup:asyncOk(),onClicked:ev()}};\
+        chrome.action=actObj;chrome.browserAction=actObj;\
+        chrome.permissions={{contains:asyncOk(true),request:asyncOk(true),getAll:asyncOk({{permissions:[],origins:[]}}),onAdded:ev(),onRemoved:ev()}};\
+        chrome.alarms={{create:noop,get:asyncOk(null),getAll:asyncOk([]),clear:asyncOk(true),onAlarm:ev()}};\
+        chrome.notifications={{create:asyncOk('1'),clear:asyncOk(true),onClicked:ev()}};\
+        chrome.contextMenus={{create:noop,removeAll:asyncOk(),onClicked:ev()}};\
+        chrome.cookies={{get:asyncOk(null),getAll:asyncOk([]),set:asyncOk(null),onChanged:ev()}};\
+        chrome.scripting={{executeScript:asyncOk([]),insertCSS:asyncOk()}};\
+        const repSize=()=>{{try{{const b=document.body,d=document.documentElement;if(!b)return;const w=Math.max(b.scrollWidth,d.scrollWidth,b.offsetWidth);const h=Math.max(b.scrollHeight,d.scrollHeight,b.offsetHeight);if(w>50&&h>50)document.title='__ENZLI_EXT_SIZE__:'+w+':'+h;}}catch{{}}}};\
+        window.addEventListener('DOMContentLoaded',()=>{{repSize();new ResizeObserver(repSize).observe(document.body);setTimeout(repSize,120);setTimeout(repSize,450);}});\
+        }})();",
+        id_key, base_origin, mf_json, loc_ru, loc_en, cur_tab_url, id_key
+    );
+
+    let app2 = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(win) = app2.get_window("main") else { return; };
+        if POPUP_GEN.load(SeqCst) != pgen { return; }
+        if let Some(old) = app2.get_webview("ext-popup") { let _ = old.close(); }
+        let state = app2.state::<AppState>();
+        let cfg = state.cfg.lock().unwrap().clone();
+        let (_, y, w, h) = content_rect(&win, cfg.top_height * view::zoom(&app2));
+        let pw = 420.0_f64.min(w - 24.0);
+        let ph = 560.0_f64.min(h - 24.0);
+        let px = (w - pw - 88.0).max(12.0);
+        let py = y + 6.0;
+        if let Ok(parsed) = url::Url::parse(&full_url) {
+            let app_sz = app2.clone();
+            let builder = WebviewBuilder::new("ext-popup", WebviewUrl::External(parsed))
+                .initialization_script(&polyfill)
+                .on_document_title_changed(move |wv, title| {
+                    if let Some(rest) = title.strip_prefix("__ENZLI_EXT_SIZE__:") {
+                        let pts: Vec<&str> = rest.split(':').collect();
+                        if pts.len() == 2 {
+                            if let (Ok(rw), Ok(rh)) = (pts[0].parse::<f64>(), pts[1].parse::<f64>()) {
+                                if let Some(win) = app_sz.get_window("main") {
+                                    let st = app_sz.state::<AppState>();
+                                    let cfg = st.cfg.lock().unwrap().clone();
+                                    let (_, y, win_w, win_h) = content_rect(&win, cfg.top_height * view::zoom(&app_sz));
+                                    let nw = rw.clamp(260.0, (win_w - 24.0).max(260.0));
+                                    let nh = rh.clamp(160.0, (win_h - 24.0).max(160.0));
+                                    let nx = (win_w - nw - 88.0).max(12.0);
+                                    let _ = wv.set_position(LogicalPosition::new(nx, y + 6.0));
+                                    let _ = wv.set_size(LogicalSize::new(nw, nh));
+                                }
+                            }
+                        }
+                    }
+                });
+            if let Ok(wv) = win.add_child(
+                builder,
+                LogicalPosition::new(px, py),
+                LogicalSize::new(pw, ph),
+            ) {
+                let _ = wv.show();
+                raise_webview_top(&wv);
+                let _ = wv.set_focus();
+            }
+        }
+    });
+    Ok(())
+}
+fn zapret_dir() -> std::path::PathBuf {
+    std::env::var("LOCALAPPDATA")
+        .map(|d| std::path::PathBuf::from(d).join("Enzli").join("zapret"))
+        .unwrap_or_else(|_| std::path::PathBuf::from("C:\\EnzliZapret"))
+}
+
+fn find_zapret_in(dir: &std::path::Path, depth: u8) -> Option<std::path::PathBuf> {
+    if dir.join("general.bat").exists() {
+        return Some(dir.to_path_buf());
+    }
+    if depth == 0 { return None; }
+    let Ok(rd) = std::fs::read_dir(dir) else { return None; };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            if let Some(found) = find_zapret_in(&p, depth - 1) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+fn find_zapret_root() -> Option<std::path::PathBuf> {
+    find_zapret_in(&zapret_dir(), 3)
+}
+
+fn clean_ver(s: &str) -> String {
+    s.chars()
+        .filter(|ch| *ch != '\u{feff}' && !ch.is_whitespace() && !ch.is_control())
+        .collect()
+}
+
+#[tauri::command]
+fn zapret_status(state: tauri::State<'_, AppState>) -> serde_json::Value {
+    let root = find_zapret_root();
+    let mut presets: Vec<String> = Vec::new();
+    if let Some(ref dir) = root {
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().to_string();
+                let low = name.to_ascii_lowercase();
+                if low.starts_with("general") && low.ends_with(".bat") {
+                    presets.push(name);
+                }
+            }
+        }
+    }
+    presets.sort();
+    let raw_v = std::fs::read_to_string(zapret_dir().join("version.txt")).unwrap_or_default();
+    let ver = clean_ver(&raw_v);
+    let pid = *state.zapret_pid.lock().unwrap();
+    serde_json::json!({
+        "installed": root.is_some(),
+        "running": pid.is_some(),
+        "presets": presets,
+        "version": ver
+    })
+}
+
+#[tauri::command]
+async fn zapret_check_update() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(|| -> Result<serde_json::Value, String> {
+        use std::os::windows::process::CommandExt;
+        let raw_v = std::fs::read_to_string(zapret_dir().join("version.txt")).unwrap_or_default();
+        let local_ver = clean_ver(&raw_v);
+        if local_ver.is_empty() && find_zapret_root().is_none() {
+            return Ok(serde_json::json!({ "installed": false }));
+        }
+        let api_url = concat!(
+            "https://api.github",
+            ".com/repos/Flowseal/zapret-discord-youtube/releases/latest"
+        );
+        let ps = format!(
+            "$r = Invoke-RestMethod -Uri '{}' -Headers @{{'User-Agent'='EnzliBrowser'}} -TimeoutSec 15; $r.tag_name",
+            api_url
+        );
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
+            .creation_flags(0x08000000)
+            .output()
+            .map_err(|e| e.to_string())?;
+        let remote_ver = clean_ver(&String::from_utf8_lossy(&out.stdout));
+        let outdated = !remote_ver.is_empty() && remote_ver != local_ver;
+        Ok(serde_json::json!({
+            "installed": true,
+            "local": local_ver,
+            "remote": remote_ver,
+            "outdated": outdated
+        }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn zapret_install() -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(|| -> Result<Vec<String>, String> {
+        use std::os::windows::process::CommandExt;
+        let base = zapret_dir();
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::create_dir_all(&base);
+        let zip_file = base.with_extension("zip");
+
+        let api_url = concat!(
+            "https://api.github",
+            ".com/repos/Flowseal/zapret-discord-youtube/releases/latest"
+        );
+        let ps = format!(
+            "$ProgressPreference='SilentlyContinue'; \
+             $r = Invoke-RestMethod -Uri '{}' -Headers @{{'User-Agent'='EnzliBrowser'}} -TimeoutSec 20; \
+             $a = $r.assets | Where-Object {{ $_.name -like '*.rar' -or $_.name -like '*.zip' }} | Select-Object -First 1; \
+             if (-not $a) {{ throw 'Релиз не найден' }}; \
+             $arc = Join-Path '{}' $a.name; \
+             Invoke-WebRequest -Uri $a.browser_download_url -OutFile $arc -UserAgent 'EnzliBrowser' -UseBasicParsing -TimeoutSec 90; \
+             [System.IO.File]::WriteAllText((Join-Path '{}' 'version.txt'), $r.tag_name); & tar.exe -xf $arc -C '{}'; \
+             Remove-Item -LiteralPath $arc -Force -ErrorAction SilentlyContinue",
+            api_url,
+            base.to_string_lossy(),
+            base.to_string_lossy(),
+            base.to_string_lossy()
+        );
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
+            .creation_flags(0x08000000)
+            .output()
+            .map_err(|e| e.to_string())?;
+        let _ = std::fs::remove_file(&zip_file);
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            return Err(format!("Ошибка загрузки Zapret: {}", err.trim()));
+        }
+        let root = find_zapret_root()
+            .ok_or_else(|| "Не найдены пресеты general*.bat после распаковки".to_string())?;
+        let mut presets = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(&root) {
+            for e in rd.flatten() {
+                let n = e.file_name().to_string_lossy().to_string();
+                if n.to_ascii_lowercase().starts_with("general") && n.to_ascii_lowercase().ends_with(".bat") {
+                    presets.push(n);
+                }
+            }
+        }
+        presets.sort();
+        Ok(presets)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn zapret_start(app: tauri::AppHandle, preset: String) -> Result<(), String> {
+    zapret_spawn_preset(&app.state::<AppState>(), &preset)?;
+    layout::apply(&app);
+    Ok(())
+}
+
+fn zapret_stop_inner(state: &AppState) {
+    *state.zapret_pid.lock().unwrap() = None;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        for proc_name in ["winws.exe", "winws2.exe"] {
+            let _ = std::process::Command::new("taskkill")
+                .args(["/F", "/IM", proc_name])
+                .creation_flags(0x08000000)
+                .output();
+        }
+    }
+}
+
+fn zapret_spawn_preset(state: &AppState, preset: &str) -> Result<(), String> {
+    let _g = ZAP.lock().unwrap();
+    zapret_stop_inner(state);
+    let root = find_zapret_root().ok_or_else(|| "Сначала установите Zapret".to_string())?;
+    let bat_path = root.join(preset.trim());
+    if !bat_path.exists() {
+        return Err("Выбранный пресет не найден".into());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut cfg = state.cfg.lock().unwrap().clone();
+        if cfg.doh_url.trim().is_empty() {
+            cfg.doh_url = concat!("https://cloudflare-dns", ".com").into();
+            *state.cfg.lock().unwrap() = cfg;
+        }
+        let raw_bat = std::fs::read_to_string(&bat_path).map_err(|e| e.to_string())?;
+        let silent_bat_content = raw_bat
+            .lines()
+            .map(|line| {
+                let low = line.trim_start().to_ascii_lowercase();
+                if low.starts_with("start ") {
+                    if let Some(pos) = line.to_ascii_lowercase().find("winws") {
+                        let q_pos = line[..pos].rfind('"').unwrap_or(pos);
+                        let exe_part = &line[q_pos..];
+                        return format!("start \"\" /b {}", exe_part);
+                    }
+                }
+                line.to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\r\n");
+        let silent_path = root.join(".enzli_silent.bat");
+        std::fs::write(&silent_path, silent_bat_content).map_err(|e| e.to_string())?;
+        let ps = format!(
+            "$p = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c','\"{}\"' -WorkingDirectory '{}' -WindowStyle Hidden -PassThru; $p.Id",
+            silent_path.to_string_lossy(),
+            root.to_string_lossy()
+        );
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
+            .creation_flags(0x08000000)
+            .output()
+            .map_err(|e| e.to_string())?;
+        let pid_str = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let pid = pid_str.parse::<u32>().unwrap_or(1);
+        *state.zapret_pid.lock().unwrap() = Some(pid);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn zapret_auto_select(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    let root = find_zapret_root().ok_or_else(|| "Сначала установите Zapret".to_string())?;
+    let mut found: Vec<String> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&root) {
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().to_string();
+            let low = n.to_ascii_lowercase();
+            if low.starts_with("general") && low.ends_with(".bat") {
+                found.push(n);
+            }
+        }
+    }
+    if found.is_empty() {
+        return Err("Пресеты general*.bat не найдены".into());
+    }
+    let priority = [
+        "general (ALT).bat",
+        "general.bat",
+        "general (ALT2).bat",
+        "general (ALT3).bat",
+        "general (ALT4).bat",
+        "general (ALT5).bat",
+        "general (FAKE TLS AUTO).bat",
+        "general (SIMPLE FAKE).bat",
+    ];
+    let mut ordered: Vec<String> = Vec::new();
+    for p in priority {
+        if let Some(exact) = found.iter().find(|x| x.eq_ignore_ascii_case(p)) {
+            ordered.push(exact.clone());
+        }
+    }
+    found.sort();
+    for f in found {
+        if !ordered.contains(&f) {
+            ordered.push(f);
+        }
+    }
+
+    let app_c = app.clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<serde_json::Value, String> {
+        use std::os::windows::process::CommandExt;
+        let total = ordered.len();
+        let doh = concat!("https://cloudflare-dns", ".com/dns-query");
+        let yt_url = concat!("https://www.youtube", ".com/generate_204");
+        let dc_url = concat!("https://discord", ".com/api/v10/gateway");
+
+        for (idx, preset) in ordered.iter().enumerate() {
+            let _ = app_c.emit("zapret-auto-progress", serde_json::json!({
+                "preset": preset, "idx": idx + 1, "total": total
+            }));
+            {
+                let st = app_c.state::<AppState>();
+                if zapret_spawn_preset(&st, preset).is_err() {
+                    continue;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(850));
+            let t0 = std::time::Instant::now();
+            let yt_ok = std::process::Command::new("curl.exe")
+                .args(["-sI", "--max-time", "3", "--doh-url", doh, yt_url])
+                .creation_flags(0x08000000)
+                .output()
+                .map(|o| o.status.success() && !o.stdout.is_empty())
+                .unwrap_or(false);
+            if !yt_ok {
+                continue;
+            }
+            let dc_ok = std::process::Command::new("curl.exe")
+                .args(["-sI", "--max-time", "3", "--doh-url", doh, dc_url])
+                .creation_flags(0x08000000)
+                .output()
+                .map(|o| o.status.success() && !o.stdout.is_empty())
+                .unwrap_or(false);
+            if dc_ok {
+                let ms = t0.elapsed().as_millis() as u64;
+                layout::apply(&app_c);
+                return Ok(serde_json::json!({ "preset": preset, "ms": ms }));
+            }
+        }
+        let st = app_c.state::<AppState>();
+        zapret_stop_inner(&st);
+        Err("Ни один пресет не прошёл проверку YouTube + Discord".into())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn zapret_stop(app: tauri::AppHandle) {
+    let _g = ZAP.lock().unwrap();
+    zapret_stop_inner(&app.state::<AppState>());
+}
+
+#[tauri::command]
+fn open_tab_devtools(app: tauri::AppHandle, label: String) {
+    let target = if app.get_webview(&label).is_some() {
+        Some(label)
+    } else {
+        app.webviews().keys().find(|k| *k == "ui" || *k == "main").cloned()
+            .or_else(|| app.webviews().keys().next().cloned())
+    };
+    if let Some(lbl) = target {
+        if let Some(wv) = app.get_webview(&lbl) {
+            #[cfg(windows)]
+            let _ = wv.with_webview(|platform| unsafe {
+                if let Ok(core) = platform.controller().CoreWebView2() {
+                    let _ = core.OpenDevToolsWindow();
+                }
+            });
+        }
+    }
+}
+
+#[tauri::command]
+fn close_extension_popup(app: tauri::AppHandle) {
+    POPUP_GEN.fetch_add(1, SeqCst);
+    if let Some(wv) = app.get_webview("ext-popup") {
+        let _ = wv.close();
+    }
+}
+
+#[tauri::command]
+fn get_extension_popup(path: String) -> Option<String> {
+    let dir = std::path::Path::new(path.trim());
+    let mf_raw = std::fs::read_to_string(dir.join("manifest.json")).ok()?;
+    let mf: serde_json::Value = serde_json::from_str(&mf_raw).ok()?;
+    let found = mf
+        .pointer("/action/default_popup")
+        .or_else(|| mf.pointer("/browser_action/default_popup"))
+        .or_else(|| mf.pointer("/side_panel/default_path"))
+        .or_else(|| mf.pointer("/options_ui/page"))
+        .or_else(|| mf.pointer("/options_page"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim_start_matches('/').to_string())
+        .filter(|s| !s.is_empty());
+    if found.is_some() {
+        return found;
+    }
+    for name in ["popup.html", "sidepanel.html", "index.html", "options.html"] {
+        if dir.join(name).exists() {
+            return Some(name.to_string());
+        }
+    }
+    std::fs::read_dir(dir).ok()?.flatten().find_map(|e| {
+        let n = e.file_name().to_string_lossy().to_string();
+        if n.ends_with(".html") { Some(n) } else { None }
+    })
+}
+
+fn unpack_crx_to_json(crx_path: &std::path::Path, ext_id: &str) -> Result<serde_json::Value, String> {
+    use std::os::windows::process::CommandExt;
+    let base_dir = crx_path.parent().unwrap_or_else(|| std::path::Path::new(".")).join(ext_id);
+    let _ = std::fs::remove_dir_all(&base_dir);
+    let _ = std::fs::create_dir_all(&base_dir);
+    let zip_path = base_dir.with_extension("zip");
+    let bytes = std::fs::read(crx_path).map_err(|e| e.to_string())?;
+    let zip_start = bytes
+        .windows(4)
+        .position(|w| w == [0x50, 0x4B, 0x03, 0x04])
+        .ok_or_else(|| "ZIP-сигнатура внутри CRX не найдена".to_string())?;
+    std::fs::write(&zip_path, &bytes[zip_start..]).map_err(|e| e.to_string())?;
+    let _ = std::fs::remove_file(crx_path);
+    let ps_uz = format!(
+        "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
+        zip_path.to_string_lossy(),
+        base_dir.to_string_lossy()
+    );
+    let uz = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_uz])
+        .creation_flags(0x08000000)
+        .output()
+        .map_err(|e| e.to_string())?;
+    let _ = std::fs::remove_file(&zip_path);
+    if !uz.status.success() {
+        return Err("Ошибка распаковки расширения".into());
+    }
+    let mf_path = base_dir.join("manifest.json");
+    let mf_raw = std::fs::read_to_string(&mf_path)
+        .map_err(|_| "manifest.json не найден".to_string())?;
+    let mf: serde_json::Value = serde_json::from_str(&mf_raw).unwrap_or_default();
+    let raw_name = mf.get("name").and_then(|v| v.as_str()).unwrap_or(ext_id);
+    let name = if raw_name.starts_with("__MSG_") { ext_id.to_string() } else { raw_name.to_string() };
+    let version = mf.get("version").and_then(|v| v.as_str()).unwrap_or("1.0").to_string();
+    let popup = mf
+        .get("action")
+        .or_else(|| mf.get("browser_action"))
+        .and_then(|a| a.get("default_popup"))
+        .and_then(|p| p.as_str())
+        .unwrap_or("")
+        .to_string();
+    Ok(serde_json::json!({
+        "id": ext_id,
+        "name": format!("{}||{}", name, popup),
+        "version": version,
+        "path": base_dir.to_string_lossy().to_string()
+    }))
+}
+
+#[tauri::command]
+async fn install_cws_extension(ext_id: String) -> Result<serde_json::Value, String> {
+    let clean: String = ext_id
+        .trim()
+        .chars()
+        .filter(|ch| ch.is_ascii_lowercase())
+        .collect();
+    if clean.len() != 32 {
+        return Err("Некорректный ID расширения".into());
+    }
+    let ext_clone = clean.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || -> Result<(String, String, String), String> {
+        use std::os::windows::process::CommandExt;
+        let base_dir = std::env::var("LOCALAPPDATA")
+            .map(|d| std::path::PathBuf::from(d).join("Enzli").join("extensions").join(&ext_clone))
+            .unwrap_or_else(|_| std::env::temp_dir().join("enzli_ext").join(&ext_clone));
+        let _ = std::fs::remove_dir_all(&base_dir);
+        let _ = std::fs::create_dir_all(&base_dir);
+        let crx_path = base_dir.with_extension("crx");
+        let zip_path = base_dir.with_extension("zip");
+
+        let crx_url = format!(
+            concat!(
+                "https://clients2.", "google.",
+                "com/service/update2/crx?response=redirect&os=win&arch=x64&os_arch=x86_64&nacl_arch=x86-64&prod=chromecrx&prodchannel=unknown&prodversion=134.0.0.0&acceptformat=crx2,crx3&x=id%3D",
+                "{}", "%26uc"
+            ),
+            ext_clone
+        );
+        let out = std::process::Command::new("curl.exe")
+            .args([
+                "-sSL",
+                "-A", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
+                "-o", &crx_path.to_string_lossy(),
+                &crx_url,
+            ])
+            .creation_flags(0x08000000)
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err("Не удалось скачать CRX из Chrome Web Store".into());
+        }
+        let bytes = std::fs::read(&crx_path).map_err(|e| e.to_string())?;
+        let zip_start = bytes
+            .windows(4)
+            .position(|w| w == [0x50, 0x4B, 0x03, 0x04])
+            .ok_or_else(|| "ZIP-сигнатура внутри CRX не найдена".to_string())?;
+        std::fs::write(&zip_path, &bytes[zip_start..]).map_err(|e| e.to_string())?;
+        let _ = std::fs::remove_file(&crx_path);
+
+        let ps_uz = format!(
+            "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
+            zip_path.to_string_lossy(),
+            base_dir.to_string_lossy()
+        );
+        let uz = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_uz])
+            .creation_flags(0x08000000)
+            .output()
+            .map_err(|e| e.to_string())?;
+        let _ = std::fs::remove_file(&zip_path);
+        if !uz.status.success() {
+            return Err("Ошибка распаковки расширения".into());
+        }
+
+        let mf_path = base_dir.join("manifest.json");
+        let mf_raw = std::fs::read_to_string(&mf_path)
+            .map_err(|_| "manifest.json не найден после распаковки".to_string())?;
+        let mf: serde_json::Value = serde_json::from_str(&mf_raw).unwrap_or_default();
+        let raw_name = mf.get("name").and_then(|v| v.as_str()).unwrap_or(&ext_clone);
+        let name = if raw_name.starts_with("__MSG_") {
+            ext_clone.clone()
+        } else {
+            raw_name.to_string()
+        };
+        let ver = mf.get("version").and_then(|v| v.as_str()).unwrap_or("1.0").to_string();
+        Ok((base_dir.to_string_lossy().to_string(), name, ver))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    Ok(serde_json::json!({
+        "id": clean,
+        "path": res.0,
+        "name": res.1,
+        "version": res.2
+    }))
+}
+
+#[tauri::command]
+fn remove_download_item(state: tauri::State<'_, AppState>, id: String) {
+    state.downloads.lock().unwrap().retain(|d| d.id != id);
+}
+
+#[tauri::command]
+fn clear_downloads_list(state: tauri::State<'_, AppState>) {
+    state.downloads.lock().unwrap().clear();
+}
+
+#[tauri::command]
+fn open_path_in_explorer(path: String) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let clean = path.trim();
+        if clean.is_empty() { return; }
+        let p = std::path::Path::new(clean);
+        if p.exists() {
+            let arg = format!("/select,\"{}\"", clean);
+            let _ = std::process::Command::new("explorer").raw_arg(arg).spawn();
+        } else if let Some(parent) = p.parent() {
+            let _ = std::process::Command::new("explorer").arg(parent).spawn();
+        }
+    }
+}
+
+#[tauri::command]
+fn detach_tab_to_window(url: String, title: String, x: f64, y: f64) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    std::process::Command::new(exe)
+        .args([
+            "--detach-url", &url,
+            "--detach-title", &title,
+            "--detach-x", &((x - 160.0).max(40.0) as i32).to_string(),
+            "--detach-y", &((y - 24.0).max(40.0) as i32).to_string(),
+        ])
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+#[cfg(windows)]
+fn raise_webview_top(wv: &tauri::Webview) {
+    let _ = wv.with_webview(|platform| unsafe {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2Controller2, COREWEBVIEW2_COLOR};
+        use windows::core::Interface;
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE};
+        if let Ok(c2) = platform.controller().cast::<ICoreWebView2Controller2>() {
+            let _ = c2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 0, R: 0, G: 0, B: 0 });
+        }
+        let mut parent = HWND::default();
+        if platform.controller().ParentWindow(&mut parent).is_ok() {
+            let _ = SetWindowPos(parent, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+    });
+}
+#[cfg(not(windows))]
+fn raise_webview_top(_wv: &tauri::Webview) {}
+
+#[tauri::command]
+fn set_memory_saver(state: tauri::State<'_, AppState>, minutes: u64) {
+    *state.mem_saver_secs.lock().unwrap() = minutes * 60;
+}
+
+#[tauri::command]
+fn find_in_tab(
+    app: tauri::AppHandle,
+    label: String,
+    query: String,
+    forward: bool,
+    find_next: bool,
+) -> Result<(), String> {
+    let q = query.trim().to_string();
+    let Some(wv) = app.get_webview(&label) else { return Ok(()); };
+    let q_json = serde_json::to_string(&q).unwrap_or_else(|_| "\"\"".into());
+    let js = format!(
+        r#"(()=>{{
+            const q={q},fwd={fwd},nxt={nxt};
+            document.querySelectorAll('mark[data-enzli-find]').forEach(m=>{{const p=m.parentNode;if(p){{p.replaceChild(document.createTextNode(m.textContent||''),m);p.normalize();}}}});
+            if(!q){{window.__enzliFindIdx=0;document.title='__ENZLI_FIND__:0:0';return;}}
+            const ql=q.toLowerCase(),w=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT),nodes=[];
+            let n;while((n=w.nextNode())){{const p=n.parentElement;if(!p||/^(SCRIPT|STYLE|NOSCRIPT|TEXTAREA|INPUT)$/.test(p.tagName)||p.offsetParent===null)continue;if((n.nodeValue||'').toLowerCase().includes(ql))nodes.push(n);}}
+            const marks=[];
+            for(const tn of nodes){{let txt=tn.nodeValue||'',idx,cur=tn;while((idx=cur.nodeValue.toLowerCase().indexOf(ql))!==-1){{const mid=cur.splitText(idx),after=mid.splitText(q.length),mk=document.createElement('mark');mk.setAttribute('data-enzli-find','1');mk.style.cssText='background:#fde047;color:#000;border-radius:2px;padding:0 1px;';mk.textContent=mid.nodeValue;mid.parentNode.replaceChild(mk,mid);marks.push(mk);cur=after;}}}}
+            const tot=marks.length;
+            if(!tot){{window.__enzliFindIdx=0;document.title='__ENZLI_FIND__:0:0';return;}}
+            let i=window.__enzliFindIdx||0;
+            if(nxt)i=(i+(fwd?1:-1)+tot)%tot;else i=0;
+            window.__enzliFindIdx=i;
+            marks[i].style.background='#fb923c';
+            marks[i].scrollIntoView({{block:'center',behavior:'smooth'}});
+            document.title='__ENZLI_FIND__:'+(i+1)+':'+tot;
+        }})();"#,
+        q = q_json,
+        fwd = forward,
+        nxt = find_next
+    );
+    let _ = wv.eval(&js);
+    Ok(())
+}
+#[tauri::command]
+fn close_tab_webview(app: tauri::AppHandle, state: tauri::State<'_, AppState>, label: String) {
+    if let Some(wv) = app.get_webview(&label) {
+        let _ = wv.close();
+    }
+    let mut act = state.active_tab.lock().unwrap();
+    if act.as_deref() == Some(label.as_str()) {
+        *act = None;
+    }
+    drop(act);
+    layout::apply(&app);
+}
+
+#[tauri::command]
+fn webview_go_back(app: tauri::AppHandle, label: String) {
+    if let Some(wv) = app.get_webview(&label) {
+        let _ = wv.eval("history.back()");
+    }
+}
+
+#[tauri::command]
+fn webview_go_forward(app: tauri::AppHandle, label: String) {
+    if let Some(wv) = app.get_webview(&label) {
+        let _ = wv.eval("history.forward()");
+    }
+}
+
+#[tauri::command]
+fn webview_reload(app: tauri::AppHandle, label: String) { let _ = app.emit("tab-loading", serde_json::json!({ "label": label, "loading": true }));
+    if let Some(wv) = app.get_webview(&label) {
+        let _ = wv.eval("location.reload()");
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .manage(AppState {
+            sys: Mutex::new(System::new_all()),
+            cfg: Mutex::new(PrivacyConfig::default()),
+            active_tab: Mutex::new(None),
+            split_tab: Mutex::new(None),
+            tab_last_used: Mutex::new(Default::default()),
+            mem_saver_secs: Mutex::new(600),
+            plugins: Mutex::new(vec!["rust-adblock".into()]),
+            wv_gen: Mutex::new(0),
+            hidden: Mutex::new(false), downloads: Mutex::new(Vec::new()), zapret_pid: Mutex::new(None), cancel_downloads: Mutex::new(Default::default()), pending_confirm: Mutex::new(Default::default()),
+        })
+        .setup(|app| {
+            let win = tauri::window::WindowBuilder::new(app, "main")
+                .title("Enzli Browser")
+                .inner_size(1280.0, 800.0)
+                .min_inner_size(800.0, 600.0)
+                .decorations(false).transparent(true).background_color(tauri::window::Color(0, 0, 0, 0))
+                .center()
+                .focused(true).build()?;
+            let args: Vec<String> = std::env::args().collect();
+            let get_arg = |k: &str| args.windows(2).find(|w| w[0] == k).map(|w| w[1].clone());
+            let mut start_route = "index.html".to_string();
+            if let Some(u) = get_arg("--detach-url") {
+                let t = get_arg("--detach-title").unwrap_or_else(|| u.clone());
+                let eu: String = url::form_urlencoded::byte_serialize(u.as_bytes()).collect();
+                let et: String = url::form_urlencoded::byte_serialize(t.as_bytes()).collect();
+                start_route = format!("index.html?init_url={}&init_title={}", eu, et);
+                if let (Some(xs), Some(ys)) = (get_arg("--detach-x"), get_arg("--detach-y")) {
+                    if let (Ok(px), Ok(py)) = (xs.parse::<f64>(), ys.parse::<f64>()) {
+                        let _ = win.set_position(LogicalPosition::new(px, py));
+                    }
+                }
+            }
+            let ui_builder = WebviewBuilder::new("ui", WebviewUrl::App(start_route.into())).transparent(true);
+            let ui = win.add_child(ui_builder, LogicalPosition::new(0.0, 0.0), LogicalSize::new(1280.0, 800.0))?;
+            view::hook(app.handle(), &ui);
+            for (label, view) in [("header-popup", "popup"), ("find-bar", "find")] {
+                let b = WebviewBuilder::new(label, WebviewUrl::App(format!("index.html?view={view}").into())).transparent(true);
+                let p = win.add_child(b, LogicalPosition::new(0.0, 0.0), LogicalSize::new(320.0, 46.0))?;
+                p.hide()?;
+                view::hook(app.handle(), &p);
+            }
+            if let Some(ui) = app.get_webview("ui") { ui.set_focus()?; }
+            let app_ms = app.handle().clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_secs(20));
+                let st = app_ms.state::<AppState>();
+                let limit = *st.mem_saver_secs.lock().unwrap();
+                if limit == 0 { continue; }
+                let act = st.active_tab.lock().unwrap().clone();
+                let sp = st.split_tab.lock().unwrap().clone();
+                let mut to_sleep = Vec::new();
+                {
+                    let mut map = st.tab_last_used.lock().unwrap();
+                    let now = std::time::Instant::now();
+                    for (lbl, t) in map.iter() {
+                        if act.as_deref() != Some(lbl.as_str()) && sp.as_deref() != Some(lbl.as_str()) {
+                            if now.duration_since(*t).as_secs() >= limit { to_sleep.push(lbl.clone()); }
+                        }
+                    }
+                    for l in &to_sleep { map.remove(l); }
+                }
+                for lbl in to_sleep {
+                    if let Some(wv) = app_ms.get_webview(&lbl) {
+                        let _ = wv.close();
+                        let _ = app_ms.emit("tab-suspended", serde_json::json!({ "label": lbl }));
+                    }
+                }
+            });
+            Ok(())
+        })
+        .on_window_event(|win, ev| {
+            if let tauri::WindowEvent::Resized(_) = ev { layout::apply(win.app_handle()); }
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Destroyed = event {
+                let st = window.state::<AppState>();
+                zapret_stop_inner(&st);
+            }
+        })
+        .manage(adblock::AdblockState::default())
+        .manage(ghost::GhostState::default())
+        .manage(layout::LayoutState::default())
+        .manage(vault::VaultState::default())
+        .manage(view::View::default())
+        .invoke_handler(tauri::generate_handler![
+            fetch_suggestions, log_ui, get_system_stats,
+            suspend_tab_webview, suspend_all_webviews,
+            pick_background_file, backdrop::render_theme_backdrop, vault::vault_get_overview, vault::vault_set_pin, vault::vault_unlock, vault::vault_lock, vault::vault_save_account, vault::vault_delete_account, vault::vault_autofill_tab, vault::vault_wipe_domain_session, vault::vault_report_detected_session, vault::vault_scan_active_sessions, vault::cloud_generate_totp_secret, vault::cloud_bind_totp, vault::cloud_unlock_totp, vault::cloud_export_bundle, vault::cloud_import_bundle, pick_download_folder,
+            get_rust_plugins, set_rust_plugins, adblock::shield_stats, adblock::shield_toggle, adblock::shield_update_uassets, osint::osint_scan_url, ghost::ghost_status, ghost::ghost_toggle, ghost::ghost_rotate,
+            pick_chrome_extension_folder, check_proxy,
+            clear_browser_data, get_site_icon,
+            set_privacy_config, set_webview_hidden, open_path_in_explorer, get_downloads, clear_downloads_list, remove_download_item, install_cws_extension, get_extension_popup, open_extension_popup, close_extension_popup, open_tab_devtools, zapret_status, zapret_install, zapret_check_update, zapret_auto_select, zapret_start, zapret_stop, confirm_download, cancel_download,
+            layout::set_layout, layout::navigate_tab_webview, layout::split_drag, layout::overlay, detach_tab_to_window, find_in_tab, set_memory_saver,
+            close_tab_webview, webview_go_back,
+            webview_go_forward, webview_reload, view::set_ui_zoom
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}

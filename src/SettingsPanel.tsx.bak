@@ -1,0 +1,396 @@
+import React, { useEffect, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import { ENGINES } from './shared';
+import { ThemeStudioCard } from './ThemeStudioCard';
+import { EnzliTheme, loadCustomThemes } from './themes';
+
+function UiZoom() {
+  const [z, setZ] = useState(() => Number(localStorage.getItem('enzli.ui_zoom') || '1'));
+  useEffect(() => {
+    const on = (e: Event) => setZ((e as CustomEvent<number>).detail);
+    window.addEventListener('enzli-zoom', on);
+    return () => window.removeEventListener('enzli-zoom', on);
+  }, []);
+  return (
+    <div className="pt-2 border-t border-zinc-800/80 flex items-center gap-3 text-xs">
+      Масштаб интерфейса
+      <input type="range" min={0.8} max={1.5} step={0.1} value={z} onChange={e => invoke('set_ui_zoom', { zoom: Number(e.target.value) })} />
+      {Math.round(z * 100)}%
+      <button type="button" onClick={() => invoke('set_ui_zoom', { zoom: 1 })} className="h-7 px-2.5 rounded border border-zinc-800 cursor-pointer">100%</button>
+    </div>
+  );
+}
+
+function UiZoomCard() {
+  const readZoom = () => {
+    const v = Number(localStorage.getItem('enzli.ui_zoom') || localStorage.getItem('enzli.zoom') || '1');
+    return Number.isFinite(v) && v >= 0.8 && v <= 1.5 ? Math.round(v * 100) : 100;
+  };
+  const [applied, setApplied] = useState<number>(readZoom);
+  const [draft, setDraft] = useState<number>(readZoom);
+  const [dragging, setDragging] = useState(false);
+
+  const commitZoom = (pct: number) => {
+    const clamped = Math.min(150, Math.max(80, Math.round(pct)));
+    const z = Math.round(clamped) / 100;
+    setApplied(clamped);
+    setDraft(clamped);
+    localStorage.setItem('enzli.ui_zoom', String(z));
+    localStorage.setItem('enzli.zoom', String(z));
+    invoke('set_ui_zoom', { zoom: z }).catch(() => {});
+  };
+
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    import('@tauri-apps/api/event').then(({ listen }) => {
+      listen<number>('ui-zoom', e => {
+        if (typeof e.payload === 'number') {
+          const pct = Math.round(e.payload * 100);
+          setApplied(pct);
+          setDraft(pct);
+        }
+      }).then(fn => { unlisten = fn; });
+    }).catch(() => {});
+    return () => { if (unlisten) unlisten(); };
+  }, []);
+
+  const fillPct = ((draft - 80) / 70) * 100;
+  const presets = [80, 90, 100, 110, 125, 150];
+
+  return (
+    <div className="p-4 rounded-lg bg-[#0c0c12] border border-(--a)/40 space-y-3">
+      <div className="flex items-center justify-between gap-2">
+        <div>
+          <div className="text-xs font-medium text-white">Масштаб интерфейса</div>
+          <div className="text-[10px] text-zinc-400">
+            {dragging && draft !== applied ? `Отпустите для применения (${draft}%)` : 'Фиксируется при отпускании · Ctrl + / − / 0'}
+          </div>
+        </div>
+        <span className="px-2 py-0.5 rounded bg-(--a)/15 border border-(--a)/50 text-xs font-mono font-semibold text-(--a) shrink-0">
+          {draft}%
+        </span>
+      </div>
+
+      <div className="relative h-6 flex items-center select-none">
+        <div className="w-full h-1.5 rounded-full bg-[#161621] border border-zinc-800 overflow-hidden">
+          <div
+            style={{ width: `${Math.min(100, Math.max(0, fillPct))}%` }}
+            className="h-full bg-(--a) shadow-[0_0_10px_var(--a)] transition-[width] duration-75"
+          />
+        </div>
+        <div
+          style={{ left: `calc(${Math.min(100, Math.max(0, fillPct))}% - 7px)` }}
+          className={`pointer-events-none absolute w-3.5 h-3.5 rounded-full bg-(--a) border-2 border-[#09090d] shadow-[0_0_12px_var(--a)] transition-transform ${dragging ? 'scale-125' : ''}`}
+        />
+        <input
+          type="range"
+          min={80}
+          max={150}
+          step={5}
+          value={draft}
+          onPointerDown={() => setDragging(true)}
+          onChange={e => setDraft(Number(e.target.value))}
+          onPointerUp={e => { setDragging(false); commitZoom(Number((e.target as HTMLInputElement).value)); }}
+          onKeyUp={e => commitZoom(Number((e.target as HTMLInputElement).value))}
+          className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+        />
+      </div>
+
+      <div className="grid grid-cols-6 gap-1">
+        {presets.map(p => (
+          <button
+            key={p}
+            type="button"
+            onClick={() => commitZoom(p)}
+            className={`h-6 rounded text-[10px] font-mono cursor-pointer transition ${
+              applied === p
+                ? 'bg-(--a) text-black font-semibold shadow-[0_0_10px_color-mix(in_srgb,var(--a)_40%,transparent)]'
+                : 'bg-[#08080c] border border-zinc-800 text-zinc-400 hover:border-(--a)/50 hover:text-white'
+            }`}
+          >
+            {p}%
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export function SettingsPanel({ sec, onOpen }: { sec: string; onOpen?: (u: string) => void }) {
+  const [engine, setEngine] = useState(() => localStorage.getItem('enzli.engine') || 'ddg');
+  const [yandexWarn, setYandexWarn] = useState(false);
+  const [yandexWait, setYandexWait] = useState(0);
+  useEffect(() => { if (!yandexWarn || yandexWait <= 0) return; const t = setTimeout(() => setYandexWait(w => w - 1), 1000); return () => clearTimeout(t); }, [yandexWarn, yandexWait]);
+  const [customSearch, setCustomSearch] = useState(() => localStorage.getItem('enzli.custom_search') || '');
+  const [suggest, setSuggest] = useState(() => localStorage.getItem('enzli.suggest') !== '0');
+  const [restore, setRestore] = useState(() => localStorage.getItem('enzli.restore') === '1');
+  const [proxy, setProxy] = useState(() => localStorage.getItem('enzli.proxy') || '');
+  const [pUser, setPUser] = useState(() => localStorage.getItem('enzli.p_user') || '');
+  const [pPass, setPPass] = useState(() => localStorage.getItem('enzli.p_pass') || '');
+  const [webrtc, setWebrtc] = useState(() => localStorage.getItem('enzli.webrtc') !== '0');
+  const [trackers, setTrackers] = useState(() => localStorage.getItem('enzli.trackers') !== '0');
+  const [referrer, setReferrer] = useState(() => localStorage.getItem('enzli.referrer') === '1');
+  const [httpsOnly, setHttpsOnly] = useState(() => localStorage.getItem('enzli.https') === '1');
+  const [accent, setAccent] = useState(() => localStorage.getItem('enzli.accent') || '#7c3aed');
+  const [bg, setBg] = useState(() => localStorage.getItem('enzli.bg') || 'obsidian');
+  const [compact, setCompact] = useState(() => localStorage.getItem('enzli.compact') === '1');
+  const [font, setFont] = useState(() => localStorage.getItem('enzli.font') || '');
+  const [themeId, setThemeId] = useState(() => { const id = localStorage.getItem('enzli.theme_id') || 'obsidian'; return id === 'samurai' ? 'obsidian' : id; });
+  const [customThemes, setCustomThemes] = useState<EnzliTheme[]>(loadCustomThemes);
+  const [studioOpen, setStudioOpen] = useState(false);
+  const [draft, setDraft] = useState<EnzliTheme>({
+    id: '', name: 'Мой скин', accent: '#7c3aed', bgMain: '#09090d',
+    bgHeader: '#0b0b10', bgCard: '#0c0c12', bgInput: '#14141c',
+    border: '#27272a', text: '#f4f4f5', radius: '10px', glass: true, font: '', bgPreset: 'obsidian'
+  });
+  const [msg, setMsg] = useState('');
+
+  const syncCfg = async (ov: any = {}) => {
+    const nx = { proxy, pUser, pPass, webrtc, trackers, referrer, httpsOnly, ...ov };
+    if (ov.proxy !== undefined && ov.proxy.trim()) {
+      try { await invoke('check_proxy', { proxy: ov.proxy }); } catch (e) { setMsg(String(e)); return; }
+    }
+    localStorage.setItem('enzli.proxy', nx.proxy);
+    localStorage.setItem('enzli.p_user', nx.pUser);
+    localStorage.setItem('enzli.p_pass', nx.pPass);
+    localStorage.setItem('enzli.webrtc', nx.webrtc ? '1' : '0');
+    localStorage.setItem('enzli.trackers', nx.trackers ? '1' : '0');
+    localStorage.setItem('enzli.referrer', nx.referrer ? '1' : '0');
+    localStorage.setItem('enzli.https', nx.httpsOnly ? '1' : '0');
+    const arr = JSON.parse(localStorage.getItem('enzli.chrome_exts') || '[]');
+    const extPaths = Array.isArray(arr) ? arr.filter((x: any) => x?.enabled !== false && x?.path).map((x: any) => x.path) : [];
+    await invoke('set_privacy_config', {
+      cfg: {
+        proxy: nx.proxy, proxy_user: nx.pUser, proxy_pass: nx.pPass,
+        block_webrtc: nx.webrtc, block_trackers: nx.trackers, strip_referrer: nx.referrer,
+        https_only: nx.httpsOnly, doh_url: localStorage.getItem('enzli.doh') || '',
+        top_height: (ov.compact ?? compact) ? 40 : 50,
+        download_dir: localStorage.getItem('enzli.dl_dir') || '', extensions: extPaths, zoom: 1
+      }
+    }).catch(() => {});
+    setMsg('Сохранено');
+  };
+
+  if (sec === 'startup') {
+    const zapAuto = localStorage.getItem('enzli.zapret_autostart') === '1';
+    return (
+      <div className="space-y-3">
+        <div className="p-4 rounded-lg bg-[#0c0c12] border border-zinc-800 space-y-3">
+          <div className="flex items-center justify-between">
+            <div><div className="text-xs font-medium text-white">Восстанавливать вкладки при запуске</div><div className="text-[11px] text-zinc-400 mt-0.5">Открывать последние сайты при старте Enzli Browser</div></div>
+            <button type="button" onClick={() => { const n = !restore; setRestore(n); localStorage.setItem('enzli.restore', n ? '1' : '0'); }} className={`h-7 px-3 rounded text-xs font-medium cursor-pointer ${restore ? 'bg-(--a) text-black' : 'bg-zinc-800 text-zinc-300'}`}>{restore ? 'Вкл' : 'Выкл'}</button>
+          </div>
+          <div className="pt-3 border-t border-zinc-800/80 flex items-center justify-between">
+            <div><div className="text-xs font-medium text-white">Автозапуск Zapret DPI при старте браузера</div><div className="text-[11px] text-zinc-400 mt-0.5">Запускать выбранный пресет в скрытом режиме</div></div>
+            <button type="button" onClick={() => { localStorage.setItem('enzli.zapret_autostart', !zapAuto ? '1' : '0'); setMsg(!zapAuto ? 'Включено' : 'Выключено'); }} className={`h-7 px-3 rounded text-xs font-medium cursor-pointer ${zapAuto ? 'bg-(--a) text-black' : 'bg-zinc-800 text-zinc-300'}`}>{zapAuto ? 'Вкл' : 'Выкл'}</button>
+          </div>
+        </div>
+        <div className="p-4 rounded-lg bg-[#0c0c12] border border-zinc-800 space-y-2.5">
+          <div className="text-xs font-medium text-white">Виджеты стартовой страницы</div>
+          <div className="grid grid-cols-2 gap-2">
+            {[{ k: 'enzli.ntp_clock', label: 'Часы и дата' }, { k: 'enzli.ntp_search', label: 'Строка поиска' }, { k: 'enzli.ntp_stats', label: 'Мониторинг CPU / ОЗУ' }, { k: 'enzli.ntp_tiles', label: 'Плитки быстрого доступа' }].map(w => {
+              const on = localStorage.getItem(w.k) !== '0';
+              return (
+                <button key={w.k} type="button" onClick={() => { localStorage.setItem(w.k, on ? '0' : '1'); window.dispatchEvent(new Event('enzli-ui-change')); setMsg('Обновлено'); }} className={`p-2.5 rounded border text-left flex items-center justify-between cursor-pointer ${on ? 'border-(--a)/60 bg-(--a)/10 text-white' : 'border-zinc-800 bg-[#08080c] text-zinc-500'}`}>
+                  <span className="text-xs">{w.label}</span><span className="text-[10px] font-medium">{on ? 'Вкл' : 'Выкл'}</span>
+                </button>
+              );
+            })}
+          </div>
+          {msg && <div className="text-[11px] text-(--a)">{msg}</div>}
+        </div>
+      </div>
+    );
+  }
+
+  if (sec === 'search') {
+    return (
+      <div className="space-y-3">
+        <div className="p-4 rounded-lg bg-[#0c0c12] border border-zinc-800 space-y-2.5">
+          <div className="text-xs font-medium text-white">Поисковая система</div>
+          <div className="grid grid-cols-3 gap-2">
+            {ENGINES.map(e => (
+              <button
+                key={e.id}
+                type="button"
+                onClick={() => {
+                  if (e.id === 'yandex' && engine !== 'yandex') {
+                    setYandexWarn(true);
+                    setYandexWait(3);
+                    return;
+                  }
+                  setYandexWarn(false);
+                  setEngine(e.id);
+                  localStorage.setItem('enzli.engine', e.id);
+                }}
+                className={`p-2.5 rounded border text-left cursor-pointer ${engine === e.id ? 'border-(--a) bg-(--a)/15 text-white' : 'border-zinc-800 bg-[#08080c] text-zinc-400'}`}
+              >
+                <div className="text-xs font-medium">{e.name}</div><div className="text-[10px] opacity-75">{e.host}</div>
+              </button>
+            ))}
+          </div>
+          {yandexWarn && (
+            <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/40 space-y-2">
+              <div className="text-xs font-medium text-amber-300">Предупреждение о приватности (Яндекс Поиск)</div>
+              <div className="text-[11px] text-zinc-300 leading-relaxed">
+                Яндекс собирает историю поисковых запросов, IP-адрес, цифровой отпечаток устройства и связывает их с рекламными трекерами (Яндекс.Метрика). Для анонимного поиска рекомендуется DuckDuckGo или Startpage.
+              </div>
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={yandexWait > 0}
+                  onClick={() => {
+                    setEngine('yandex');
+                    localStorage.setItem('enzli.engine', 'yandex');
+                    setYandexWarn(false);
+                  }}
+                  className={`h-7 px-3 rounded text-xs font-medium transition ${yandexWait > 0 ? 'bg-zinc-800 text-zinc-500 cursor-not-allowed' : 'bg-amber-400 text-black hover:bg-amber-300 cursor-pointer'}`}
+                >
+                  {yandexWait > 0 ? `Прочитайте предупреждение (${yandexWait} с)` : 'Всё равно выбрать Яндекс'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setYandexWarn(false)}
+                  className="h-7 px-3 rounded border border-zinc-700 hover:border-zinc-500 text-xs text-zinc-300 cursor-pointer"
+                >
+                  Отмена
+                </button>
+              </div>
+            </div>
+          )}
+          <div className="pt-2 flex gap-2">
+            <input value={customSearch} onChange={e => setCustomSearch(e.target.value)} placeholder="Свой URL поиска" className="flex-1 h-8 px-3 rounded bg-[#08080c] border border-zinc-800 text-xs text-zinc-100 outline-none" />
+            <button type="button" onClick={() => { setEngine('custom'); localStorage.setItem('enzli.engine', 'custom'); localStorage.setItem('enzli.custom_search', customSearch); setMsg('Сохранено'); }} className="h-8 px-3 rounded bg-(--a) text-black font-medium text-xs cursor-pointer">Применить</button>
+          </div>
+        </div>
+        <div className="p-4 rounded-lg bg-[#0c0c12] border border-zinc-800 flex items-center justify-between">
+          <div><div className="text-xs font-medium text-white">Поисковые подсказки</div><div className="text-[11px] text-zinc-400">Автодополнение запросов при вводе</div></div>
+          <button type="button" onClick={() => { const n = !suggest; setSuggest(n); localStorage.setItem('enzli.suggest', n ? '1' : '0'); }} className={`h-7 px-3 rounded text-xs font-medium cursor-pointer ${suggest ? 'bg-(--a) text-black' : 'bg-zinc-800 text-zinc-300'}`}>{suggest ? 'Вкл' : 'Выкл'}</button>
+        </div>
+      </div>
+    );
+  }
+  if (sec === 'privacy') {
+    return (
+      <div className="space-y-3">
+        <div className="p-4 rounded-lg bg-[#0c0c12] border border-zinc-800 space-y-2.5">
+          <div className="text-xs font-medium text-white">Защита и приватность</div>
+          {[
+            { t: 'Блокировка трекеров и cookie-окон', v: trackers, fn: () => { const n = !trackers; setTrackers(n); syncCfg({ trackers: n }); } },
+            { t: 'Защита от утечки IP через WebRTC', v: webrtc, fn: () => { const n = !webrtc; setWebrtc(n); syncCfg({ webrtc: n }); } },
+            { t: 'Скрывать источник перехода (Referrer)', v: referrer, fn: () => { const n = !referrer; setReferrer(n); syncCfg({ referrer: n }); } },
+            { t: 'Принудительный HTTPS-Only режим', v: httpsOnly, fn: () => { const n = !httpsOnly; setHttpsOnly(n); syncCfg({ httpsOnly: n }); } },
+          ].map(item => (
+            <div key={item.t} className="flex items-center justify-between py-1">
+              <span className="text-xs text-zinc-300">{item.t}</span>
+              <button type="button" onClick={item.fn} className={`h-7 px-3 rounded text-xs font-medium cursor-pointer ${item.v ? 'bg-(--a) text-black' : 'bg-zinc-800 text-zinc-300'}`}>{item.v ? 'Вкл' : 'Выкл'}</button>
+            </div>
+          ))}
+        </div>
+        <div className="p-4 rounded-lg bg-[#0c0c12] border border-zinc-800 space-y-2.5">
+          <div className="text-xs font-medium text-white">Прокси-сервер (HTTP / SOCKS5)</div>
+          <div className="grid grid-cols-3 gap-2">
+            <input value={proxy} onChange={e => setProxy(e.target.value)} placeholder="socks5://127.0.0.1:1080" className="h-8 px-2.5 rounded bg-[#08080c] border border-zinc-800 text-xs text-zinc-100 outline-none" />
+            <input value={pUser} onChange={e => setPUser(e.target.value)} placeholder="Логин (опц.)" className="h-8 px-2.5 rounded bg-[#08080c] border border-zinc-800 text-xs text-zinc-100 outline-none" />
+            <input type="password" value={pPass} onChange={e => setPPass(e.target.value)} placeholder="Пароль (опц.)" className="h-8 px-2.5 rounded bg-[#08080c] border border-zinc-800 text-xs text-zinc-100 outline-none" />
+          </div>
+          <button type="button" onClick={() => syncCfg({ proxy, pUser, pPass })} className="h-7 px-3 rounded bg-(--a) text-black font-medium text-xs cursor-pointer">Сохранить прокси</button>
+          {msg && <div className="text-[11px] text-(--a)">{msg}</div>}
+        </div>
+      </div>
+    );
+  }
+
+  const showHome = localStorage.getItem('enzli.home_btn') !== '0';
+  const showBm = localStorage.getItem('enzli.bm_btn') !== '0';
+  const showCnt = localStorage.getItem('enzli.cnt_btn') !== '0';
+
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
+      <div className="lg:col-span-2 space-y-3">
+        <div className="p-4 rounded-lg bg-[#0c0c12] border border-(--a)/40 flex items-center justify-between gap-3">
+          <div>
+            <div className="text-xs font-semibold text-white">Интерактивная кастомизация стартовой страницы</div>
+            <div className="text-[11px] text-zinc-400 mt-0.5">Перетаскивание виджетов, стиль часов и плиток, колонки, размытие и прозрачность</div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              localStorage.setItem('enzli.open_edit', '1');
+              window.dispatchEvent(new Event('enzli-ui-change')); onOpen?.('enzli://newtab');
+            }}
+            className="h-8 px-3.5 rounded-lg bg-(--a) text-black font-semibold text-xs shrink-0 cursor-pointer hover:opacity-90 transition"
+          >
+            Кастомизация
+          </button>
+        </div>
+        <ThemeStudioCard
+          themeId={themeId} setThemeId={setThemeId}
+          customThemes={customThemes} setCustomThemes={setCustomThemes}
+          studioOpen={studioOpen} setStudioOpen={setStudioOpen}
+          draft={draft} setDraft={setDraft}
+          font={font} bg={bg}
+          setAccent={setAccent} setFont={setFont} setBg={setBg} setMsg={setMsg}
+        />
+        <div className="p-4 rounded-lg bg-[#0c0c12] border border-zinc-800 space-y-3">
+          <div className="flex items-center justify-between">
+            <div><div className="text-xs font-medium text-white">Компактная шапка и вкладки</div><div className="text-[11px] text-zinc-400 mt-0.5">Уменьшает высоту панели с 50px до 40px</div></div>
+            <button type="button" onClick={() => { const n = !compact; setCompact(n); localStorage.setItem('enzli.compact', n ? '1' : '0'); window.dispatchEvent(new Event('enzli-ui-change')); syncCfg({ compact: n }); }} className={`h-7 px-3 rounded text-xs font-medium cursor-pointer ${compact ? 'bg-(--a) text-black' : 'bg-zinc-800 text-zinc-300'}`}>{compact ? 'Вкл' : 'Выкл'}</button>
+          </div>
+          <div className="pt-2 border-t border-zinc-800/80 space-y-2">
+            <div className="text-xs font-medium text-white">Шрифт интерфейса</div>
+            <div className="grid grid-cols-3 gap-2">
+              {[{ id: '', n: 'Системный UI' }, { id: 'font-geo', n: 'Geometric' }, { id: 'font-tech', n: 'Tech Mono' }, { id: 'font-code', n: 'JetBrains Code' }, { id: 'font-serif', n: 'Editorial Serif' }, { id: 'font-round', n: 'Soft Round' }].map(f => (
+                <button key={f.id} type="button" onClick={() => { setFont(f.id); localStorage.setItem('enzli.font', f.id); window.dispatchEvent(new Event('enzli-ui-change')); }} className={`h-8 px-2.5 rounded border text-xs cursor-pointer ${font === f.id ? 'border-(--a) bg-(--a)/15 text-white' : 'border-zinc-800 bg-[#08080c] text-zinc-400'}`}>{f.n}</button>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="space-y-3">
+        <div className="p-4 rounded-lg bg-[#0c0c12] border border-zinc-800 space-y-3">
+          <div className="text-xs font-medium text-white">Предпросмотр активного скина</div>
+          <div className="rounded-lg border border-zinc-800 overflow-hidden bg-[#09090d]">
+            <div className="h-7 px-2.5 bg-[#0b0b10] border-b border-zinc-800 flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-full bg-red-500/70" />
+              <span className="w-2 h-2 rounded-full bg-amber-500/70" />
+              <span className="w-2 h-2 rounded-full bg-emerald-500/70" />
+              <div className="ml-2 px-2 py-0.5 rounded bg-[#14141c] text-[10px] text-zinc-300 border border-(--a)/40">Enzli Tab</div>
+            </div>
+            <div className="p-4 space-y-2.5">
+              <div className="h-7 px-2.5 rounded bg-[#14141c] border border-zinc-800 flex items-center justify-between text-[10px] text-zinc-400">
+                <span>enzli://newtab</span>
+                <span className="text-(--a) font-medium">● Активен</span>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div className="p-2 rounded bg-[#0c0c12] border border-zinc-800 text-[10px] text-zinc-300">Карточка</div>
+                <div className="p-2 rounded bg-(--a)/15 border border-(--a)/50 text-[10px] text-white font-medium">Акцент</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="p-4 rounded-lg bg-[#0c0c12] border border-zinc-800 space-y-2">
+          <div className="text-xs font-medium text-white">Кнопки на верхней панели</div>
+          {[
+            { k: 'enzli.home_btn', l: 'Кнопка «Домой»', v: showHome },
+            { k: 'enzli.bm_btn', l: 'Кнопка «Закладки»', v: showBm },
+            { k: 'enzli.cnt_btn', l: 'Счётчик вкладок', v: showCnt },
+          ].map(b => (
+            <button
+              key={b.k} type="button"
+              onClick={() => { localStorage.setItem(b.k, b.v ? '0' : '1'); window.dispatchEvent(new Event('enzli-ui-change')); setMsg('Панель обновлена'); }}
+              className={`w-full p-2.5 rounded border text-left flex items-center justify-between cursor-pointer ${b.v ? 'border-(--a)/50 bg-(--a)/10 text-white' : 'border-zinc-800 bg-[#08080c] text-zinc-500'}`}
+            >
+              <span className="text-xs">{b.l}</span>
+              <span className="text-[10px] font-medium">{b.v ? 'Вкл' : 'Выкл'}</span>
+            </button>
+          ))}
+        </div>
+
+        <UiZoomCard />
+      </div>
+    </div>
+  );
+}

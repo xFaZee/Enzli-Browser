@@ -1,0 +1,9 @@
+<svg xmlns="http://w3.org" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="enzliGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#b666ff"/>
+      <stop offset="100%" stop-color="#6d28d9"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#enzliGrad)" d="M210 128h604c34 0 56 26 56 60v130H436c-34 0-62 24-62 54s28 54 62 54h434v136H436c-34 0-62 24-62 54s28 54 62 54h404c-48 130-164 236-306 290-14 5-30 5-44 0-198-76-336-248-336-454V188c0-34 22-60 56-60z"/>
+</svg>

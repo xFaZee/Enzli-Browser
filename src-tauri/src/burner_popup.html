@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<script>
+  (() => {
+    const p = new URLSearchParams(location.search);
+    const r = document.documentElement.style;
+    if (p.get('a')) r.setProperty('--a', p.get('a'));
+    if (p.get('c')) r.setProperty('--bg-card', p.get('c'));
+    if (p.get('m')) r.setProperty('--bg-main', p.get('m'));
+  })();
+</script>
+<meta charset="utf-8"/>
+<style>
+  :root{--bg:#0d0d13;--surface:#14141d;--text:#ededf2;--mute:#8b8b9c;--accent:var(--a,var(--a, var(--a, #a855f7)));--line:color-mix(in srgb,var(--text) 11%,transparent);color-scheme:dark}
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body,.wrap{width:320px;overflow-x:hidden}
+  body{background:var(--bg);color:var(--text);font:12px/1.45 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+  button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;transition:background-color .15s,border-color .15s,color .15s}
+  button:disabled{opacity:.45;cursor:default}
+  button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+  svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
+
+  header,.bar{display:flex;align-items:center;justify-content:space-between}
+  header{padding:10px 10px 0 14px}
+  h1{font-size:13px;font-weight:600}
+  #prov{font-size:10px;font-weight:600;color:var(--accent);background:color-mix(in srgb,var(--accent) 15%,transparent);border-radius:5px;padding:2px 6px;margin-left:7px}
+  #prov:empty{display:none}
+  .icon{width:28px;height:28px;border-radius:8px;display:grid;place-items:center;color:var(--mute)}
+  .icon:hover:enabled{background:var(--surface);color:var(--text)}
+
+  .address{margin:8px 8px 0;padding:10px;background:var(--surface);border:1px solid var(--line);border-radius:10px}
+  #emailTxt{min-height:46px;display:flex;flex-direction:column;justify-content:center;word-break:break-all;user-select:all}
+  #emailTxt b{font-size:19px;font-weight:600;line-height:1.3;letter-spacing:-.01em}
+  #emailTxt span{color:var(--mute);font-size:13px}
+  .actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}
+  .actions button{height:32px;border-radius:8px;display:flex;align-items:center;justify-content:center;gap:6px;font-weight:600}
+  #copyBtn{background:var(--accent);color:var(--bg)}
+  #copyBtn:hover:enabled{background:color-mix(in srgb,var(--accent) 85%,#fff)}
+  #fillBtn{border:1px solid var(--line)}
+  #fillBtn:hover:enabled{border-color:var(--accent)}
+
+  .bar{padding:6px 10px 2px 14px}
+  h2{font-size:12px;font-weight:600;color:var(--mute)}
+  .spin svg{animation:spin .8s linear infinite}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  @media(prefers-reduced-motion:reduce){.spin svg{animation:none}}
+
+  #inbox{max-height:240px;overflow-y:auto;padding:0 6px 8px;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+  .msg{margin-bottom:4px;border-radius:8px;background:var(--surface);border:1px solid transparent}
+  .msg:hover{border-color:var(--line)}
+  .msg.open{border-color:var(--accent)}
+  .top{display:flex;align-items:center;gap:8px;padding-right:8px}
+  .head{flex:1;min-width:0;text-align:left;padding:7px 0 7px 8px;border-radius:8px}
+  .subj,.from{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .subj{font-weight:600}
+  .from{font-size:11px;color:var(--mute)}
+  .code{flex:none;padding:4px 8px;border-radius:7px;color:color-mix(in srgb,var(--accent) 55%,#fff);background:color-mix(in srgb,var(--accent) 14%,transparent);border:1px solid color-mix(in srgb,var(--accent) 40%,transparent);font:600 14px/1.2 "Cascadia Mono",Consolas,monospace;letter-spacing:.06em}
+  .code:hover{background:color-mix(in srgb,var(--accent) 26%,transparent)}
+  .body{display:none;margin:0 8px;padding:8px 0;border-top:1px solid var(--line);color:#c6c6d1;white-space:pre-wrap;word-break:break-word}
+  .msg.open .body{display:block}
+  .empty{padding:20px 16px;text-align:center;color:var(--mute)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Enzli Burner Mail<span id="prov"></span></h1>
+    <button class="icon" id="genBtn" title="Новый ящик" aria-label="Новый ящик"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+  </header>
+  <section class="address">
+    <div id="emailTxt">Загрузка…</div>
+    <div class="actions">
+      <button id="copyBtn" disabled><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg><span>Копировать</span></button>
+      <button id="fillBtn" disabled><svg viewBox="0 0 24 24"><path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4M4 12h11M11 8l4 4-4 4"/></svg><span>Вставить в форму</span></button>
+    </div>
+  </section>
+  <div class="bar">
+    <h2>Входящие</h2>
+    <button class="icon" id="refBtn" title="Обновить" aria-label="Обновить" disabled><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6.3M20 5v6h-6"/></svg></button>
+  </div>
+  <main id="inbox"><div class="empty">Писем пока нет</div></main>
+</div>
+<script>
+  const q = new URLSearchParams(location.search);
+  for (const [key, name] of [['a', '--a'], ['m', '--bg-main'], ['c', '--bg-card']]) {
+    let v = (q.get(key) || '').trim();
+    if (/^([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(v)) v = '#' + v;
+    if (v && CSS.supports('color', v)) document.documentElement.style.setProperty(name, v);
+  }
+
+  const cmd = async (name, args = {}) => {
+    const r = await fetch('/__cmd', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cmd: name, args })
+    });
+    const j = await r.json();
+    if (j && j.__err) throw new Error(j.__err);
+    return j;
+  };
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, cls, text) => {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  };
+  let curEmail = '';
+  let busy = false;
+
+  const note = (text) => $('inbox').replaceChildren(el('div', 'empty', text));
+
+  const flash = (node, text) => {
+    const old = node.dataset.label || (node.dataset.label = node.textContent);
+    node.textContent = text;
+    clearTimeout(node.timer);
+    node.timer = setTimeout(() => node.textContent = old, 1400);
+  };
+
+  const sync = () => {
+    $('genBtn').disabled = busy;
+    $('copyBtn').disabled = $('fillBtn').disabled = $('refBtn').disabled = busy || !curEmail;
+  };
+
+  const run = async (task) => {
+    if (busy) return;
+    busy = true;
+    sync();
+    try { await task(); }
+    finally { busy = false; sync(); }
+  };
+
+  const renderAcc = (acc) => {
+    if (!acc || !acc.email) throw new Error('Пустой ответ');
+    curEmail = acc.email;
+    const at = curEmail.lastIndexOf('@');
+    $('emailTxt').replaceChildren(el('b', '', curEmail.slice(0, at)), el('span', '', curEmail.slice(at)));
+    $('prov').textContent = acc.provider || '';
+  };
+
+  const message = (m) => {
+    const d = el('div', 'msg');
+    const top = el('div', 'top');
+    const head = el('button', 'head');
+    head.setAttribute('aria-expanded', 'false');
+    head.append(el('div', 'subj', m.subject), el('div', 'from', m.from));
+    head.onclick = () => head.setAttribute('aria-expanded', d.classList.toggle('open'));
+    top.append(head);
+    if (m.code) {
+      const cb = el('button', 'code', m.code);
+      cb.title = 'Копировать код';
+      cb.onclick = () => navigator.clipboard.writeText(m.code).then(() => flash(cb, 'ОК'));
+      top.append(cb);
+    }
+    d.append(top, el('div', 'body', m.text || m.intro || ''));
+    return d;
+  };
+
+  const loadInbox = async () => {
+    $('refBtn').classList.add('spin');
+    try {
+      const list = await cmd('burner_inbox');
+      if (list && list.length) $('inbox').replaceChildren(...list.map(message));
+      else note('Писем пока нет');
+    } catch (e) {
+      note('Не удалось проверить почту: ' + e.message);
+    } finally {
+      $('refBtn').classList.remove('spin');
+    }
+  };
+
+  const generate = async () => {
+    const prev = [...$('emailTxt').childNodes];
+    $('emailTxt').textContent = 'Создание ящика…';
+    try {
+      renderAcc(await cmd('burner_generate'));
+      note('Писем пока нет');
+    } catch (e) {
+      if (curEmail) $('emailTxt').replaceChildren(...prev);
+      else $('emailTxt').textContent = 'Ящик не создан';
+      note('Не удалось создать ящик: ' + e.message);
+    }
+  };
+
+  $('genBtn').onclick = () => run(generate);
+  $('refBtn').onclick = () => run(loadInbox);
+  $('copyBtn').onclick = () => navigator.clipboard.writeText(curEmail).then(() => flash($('copyBtn').querySelector('span'), 'Скопировано'));
+  $('fillBtn').onclick = async () => {
+    const label = $('fillBtn').querySelector('span');
+    try { await cmd('burner_autofill_tab'); flash(label, 'Вставлено'); }
+    catch (e) { flash(label, 'Не получилось'); $('fillBtn').title = e.message; }
+  };
+
+  const fit = () => {
+    const h = document.body.scrollHeight;
+    document.title = '__ENZLI_EXT_SIZE__:320:' + h;
+  };
+  addEventListener('DOMContentLoaded', () => {
+    new ResizeObserver(fit).observe(document.body);
+    setTimeout(fit, 130);
+    setTimeout(fit, 460);
+  });
+
+  (() => {
+    if (window.__initDone) return;
+    window.__initDone = true;
+    run(async () => {
+      try {
+        const acc = await cmd('burner_status');
+        if (acc) renderAcc(acc);
+        else await generate();
+        if (curEmail) await loadInbox();
+      } catch (e) {
+        $('emailTxt').textContent = 'Ящик недоступен';
+        note(e.message);
+      }
+    });
+  })();
+</script>
+</body>
+</html>
