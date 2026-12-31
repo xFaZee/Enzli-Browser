@@ -1,32 +1,40 @@
 <div align="center">
 
-# 🛰 Enzli Browser
+# 🛰 ENZLI BROWSER
 
-**Приватность. Антидетект. Свободный доступ. Разведка.**<br>
+### Приватность · Антидетект · Свободный доступ · Разведка
+
 Десктопный браузер для Windows на Tauri v2 и Rust
 
-![Tauri](https://img.shields.io/badge/Tauri-v2-24C8DB?style=for-the-badge&logo=tauri&logoColor=white)
-![Rust](https://img.shields.io/badge/Rust-backend-000000?style=for-the-badge&logo=rust&logoColor=white)
-![React](https://img.shields.io/badge/React-18-61DAFB?style=for-the-badge&logo=react&logoColor=black)
-![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?style=for-the-badge&logo=typescript&logoColor=white)
-![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-06B6D4?style=for-the-badge&logo=tailwindcss&logoColor=white)
-![Windows](https://img.shields.io/badge/Windows-x64-0078D4?style=for-the-badge)
+<img src="https://img.shields.io/badge/Version-v0.1.1-7c3aed?style=for-the-badge&labelColor=0d0d14" alt="Version v0.1.1">
+<a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-10b981?style=for-the-badge&labelColor=0d0d14" alt="License MIT"></a>
+<img src="https://img.shields.io/badge/Platform-Windows%20x64-06b6d4?style=for-the-badge&labelColor=0d0d14" alt="Platform Windows x64">
 
-[![License](https://img.shields.io/github/license/xFaZee/Enzli-Browser?style=flat-square)](LICENSE)
-[![Latest Release](https://img.shields.io/github/v/release/xFaZee/Enzli-Browser?style=flat-square)](https://github.com/xFaZee/Enzli-Browser/releases/latest)
-
-[**⬇ Скачать**](https://github.com/xFaZee/Enzli-Browser/releases/latest) · [Возможности](#-возможности) · [Сборка](#-сборка-из-исходников) · [Дисклеймер](#-дисклеймер)
+<img src="https://img.shields.io/badge/Tauri%20v2-06b6d4?style=flat-square&labelColor=0d0d14&logo=tauri&logoColor=white" alt="Tauri v2">
+<img src="https://img.shields.io/badge/Rust-7c3aed?style=flat-square&labelColor=0d0d14&logo=rust&logoColor=white" alt="Rust">
+<img src="https://img.shields.io/badge/React%2018-06b6d4?style=flat-square&labelColor=0d0d14&logo=react&logoColor=white" alt="React 18">
+<img src="https://img.shields.io/badge/TypeScript-7c3aed?style=flat-square&labelColor=0d0d14&logo=typescript&logoColor=white" alt="TypeScript">
+<img src="https://img.shields.io/badge/Tailwind%20CSS-06b6d4?style=flat-square&labelColor=0d0d14&logo=tailwindcss&logoColor=white" alt="Tailwind CSS">
 
 <br>
 
-<!-- <img src="docs/screenshots/main.png" alt="Главное окно Enzli Browser" width="90%"> -->
+<a href="https://github.com/xFaZee/Enzli-Browser/releases/latest"><img src="https://img.shields.io/badge/%E2%AC%87%20%D0%A1%D0%9A%D0%90%D0%A7%D0%90%D0%A2%D0%AC%20%D0%94%D0%9B%D0%AF%20WINDOWS%20%28x64%29-10b981?style=for-the-badge&labelColor=0d0d14" alt="⬇ СКАЧАТЬ ДЛЯ WINDOWS (x64)" height="44"></a>
 
-<br><br>
-
-<!-- <img src="docs/screenshots/extensions.png" alt="Enzli Extensions" width="44%"> -->
-<!-- <img src="docs/screenshots/network.png" alt="Сеть и туннели" width="44%"> -->
+<a href="#-возможности"><img src="https://img.shields.io/badge/%E2%9C%A8%20%D0%92%D0%9E%D0%97%D0%9C%D0%9E%D0%96%D0%9D%D0%9E%D0%A1%D0%A2%D0%98-7c3aed?style=for-the-badge&labelColor=0d0d14" alt="✨ ВОЗМОЖНОСТИ"></a>
+<a href="#-архитектура"><img src="https://img.shields.io/badge/%F0%9F%8F%97%20%D0%90%D0%A0%D0%A5%D0%98%D0%A2%D0%95%D0%9A%D0%A2%D0%A3%D0%A0%D0%90-06b6d4?style=for-the-badge&labelColor=0d0d14" alt="🏗 АРХИТЕКТУРА"></a>
+<a href="#-сборка-из-исходников"><img src="https://img.shields.io/badge/%F0%9F%9B%A0%20%D0%A1%D0%91%D0%9E%D0%A0%D0%9A%D0%90-7c3aed?style=for-the-badge&labelColor=0d0d14" alt="🛠 СБОРКА"></a>
+<a href="#-дисклеймер"><img src="https://img.shields.io/badge/%E2%9A%96%20%D0%94%D0%98%D0%A1%D0%9A%D0%9B%D0%95%D0%99%D0%9C%D0%95%D0%A0-06b6d4?style=for-the-badge&labelColor=0d0d14" alt="⚖ ДИСКЛЕЙМЕР"></a>
 
 </div>
+
+<!-- Раскомментируйте после загрузки скриншотов
+<div align="center">
+  <!-- <img src="docs/screenshots/main.png" alt="Главное окно" width="90%"> -->
+  <br><br>
+  <!-- <img src="docs/screenshots/extensions.png" alt="Enzli Extensions" width="44%"> -->
+  <!-- <img src="docs/screenshots/network.png" alt="Сеть и туннели" width="44%"> -->
+</div>
+-->
 
 ---
 
@@ -46,9 +54,54 @@
 | DNS-over-HTTPS и HTTPS-Only | ✅ | ✅ |
 | Расширения Chrome Web Store | ✅ | ✅ |
 
+## 💎 Ключевые модули
+
+<table>
+<tr>
+<td width="50%" valign="top">
+<img src="https://img.shields.io/badge/Anti--Detect-7c3aed?style=flat-square&labelColor=0d0d14" alt="Anti-Detect">
+<h3>🧬 Ghost Identity</h3>
+<p>Детерминированная подмена отпечатка: графика, звук, железо, User-Agent и локация.</p>
+</td>
+<td width="50%" valign="top">
+<img src="https://img.shields.io/badge/Core-7c3aed?style=flat-square&labelColor=0d0d14" alt="Core">
+<h3>🛡 Enzli Shield</h3>
+<p>Нативный блокировщик на adblock-rust: 53 600+ правил против рекламы, трекеров и майнеров.</p>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<img src="https://img.shields.io/badge/Network-06b6d4?style=flat-square&labelColor=0d0d14" alt="Network">
+<h3>🌐 Туннели</h3>
+<p>VLESS, VMess и Trojan на Xray-core, HTTP / SOCKS5 и гибкая маршрутизация.</p>
+</td>
+<td width="50%" valign="top">
+<img src="https://img.shields.io/badge/Network-06b6d4?style=flat-square&labelColor=0d0d14" alt="Network">
+<h3>⚡ Zapret DPI Bypass</h3>
+<p>Обход DPI-блокировок YouTube и Discord с пресетами и Watchdog.</p>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<img src="https://img.shields.io/badge/OSINT-10b981?style=flat-square&labelColor=0d0d14" alt="OSINT">
+<h3>📡 OSINT &amp; Recon Radar</h3>
+<p>IP, ASN, WAF / CDN, DNS, TLS и заголовки безопасности открытого сайта.</p>
+</td>
+<td width="50%" valign="top">
+<img src="https://img.shields.io/badge/UI-06b6d4?style=flat-square&labelColor=0d0d14" alt="UI">
+<h3>🎨 Интерфейс</h3>
+<p>Своя рамка окна, открепление вкладок, Split View, темы и живые обои.</p>
+</td>
+</tr>
+</table>
+
+---
+
 ## ✨ Возможности
 
 ### 🧬 Защита, приватность и антидетект
+
+<img src="https://img.shields.io/badge/Anti--Detect-7c3aed?style=flat-square&labelColor=0d0d14" alt="Anti-Detect"> <img src="https://img.shields.io/badge/Core-7c3aed?style=flat-square&labelColor=0d0d14" alt="Core">
 
 <details open>
 <summary><b>Enzli Ghost Identity: управление отпечатком</b></summary>
@@ -105,6 +158,8 @@
 
 ### 🌐 Сеть, туннели и обход блокировок
 
+<img src="https://img.shields.io/badge/Network-06b6d4?style=flat-square&labelColor=0d0d14" alt="Network">
+
 <details open>
 <summary><b>VLESS / VMess / Trojan на Xray-core</b></summary>
 <br>
@@ -139,19 +194,25 @@
 
 ### 🔎 Разведка и продуктивность
 
-| Инструмент | Назначение |
-|---|---|
-| 📡 **OSINT & Recon Radar** | Анализ открытого сайта: IP, GEO, ASN / провайдер, WAF / CDN, DNS-записи, TLS-сертификаты, заголовки безопасности |
-| 📧 **Burner Mail** | Одноразовые ящики с мгновенным приёмом писем и кодов прямо в меню расширений |
-| ☁ **Cloud Vault** | Облачное хранилище, шифрованный бэкап и экспорт настроек профиля |
+<img src="https://img.shields.io/badge/OSINT-10b981?style=flat-square&labelColor=0d0d14" alt="OSINT">
+
+| Инструмент | Тег | Назначение |
+|:---|:---:|:---|
+| 📡 **OSINT & Recon Radar** | <img src="https://img.shields.io/badge/OSINT-10b981?style=flat-square&labelColor=0d0d14" alt="OSINT"> | Анализ открытого сайта: IP, GEO, ASN / провайдер, WAF / CDN, DNS-записи, TLS-сертификаты, заголовки безопасности |
+| 📧 **Burner Mail** | <img src="https://img.shields.io/badge/OSINT-10b981?style=flat-square&labelColor=0d0d14" alt="OSINT"> | Одноразовые ящики с мгновенным приёмом писем и кодов прямо в меню расширений |
+| ☁ **Cloud Vault** | <img src="https://img.shields.io/badge/Core-7c3aed?style=flat-square&labelColor=0d0d14" alt="Core"> | Облачное хранилище, шифрованный бэкап и экспорт настроек профиля |
 
 ### 🧩 Расширения
+
+<img src="https://img.shields.io/badge/Core-7c3aed?style=flat-square&labelColor=0d0d14" alt="Core">
 
 - Установка из Chrome Web Store по ссылке или ID
 - Загрузка распакованных расширений из папки
 - Разделы **«Встроенные»**, **«Каталог Enzli»** и **«Сторонние (CWS)»** с фильтрацией по функциям
 
 ### 🎨 Интерфейс
+
+<img src="https://img.shields.io/badge/UI-06b6d4?style=flat-square&labelColor=0d0d14" alt="UI">
 
 - Собственная рамка окна без системных декораций
 - Перетаскивание и открепление вкладок в отдельные окна
@@ -162,28 +223,26 @@
 
 ## 🏗 Архитектура
 
-```mermaid
-flowchart TB
-    UI["UI: React 18 · TypeScript · Tailwind CSS"]
-    CORE["Ядро: Tauri v2 · Rust"]
-    WV["WebView2 (Chromium)"]
-    WIN["Win32 API: окно и вкладки"]
-    SHIELD["adblock-rust"]
-    NET["Xray-core · Zapret · прокси"]
-
-    UI <-->|IPC| CORE
-    CORE --> WV
-    CORE --> WIN
-    CORE --> SHIELD
-    CORE --> NET
+```text
+┌────────────────────────────────────────────────────────────┐
+│                      ENZLI  BROWSER                        │
+├────────────────────────────────────────────────────────────┤
+│  UI             React 18 · TypeScript · Tailwind CSS       │
+└──────────────────────────────┬─────────────────────────────┘
+                               │  Tauri IPC
+┌──────────────────────────────┴─────────────────────────────┐
+│  CORE           Tauri v2 · Rust                            │
+└───────┬──────────────┬──────────────┬──────────────┬───────┘
+        │              │              │              │
+ ┌──────┴─────┐ ┌──────┴─────┐ ┌──────┴─────┐ ┌──────┴─────┐
+ │  WebView2  │ │ Win32 API  │ │  adblock-  │ │  Network   │
+ │ (Chromium) │ │ окно       │ │  rust      │ │ Xray-core  │
+ │            │ │ вкладки    │ │  Shield    │ │ Zapret     │
+ │            │ │ Split View │ │            │ │ Proxy      │
+ └────────────┘ └────────────┘ └────────────┘ └────────────┘
 ```
 
-| Уровень | Технологии |
-|---|---|
-| Бэкенд | Rust, Tauri v2 |
-| Движок страниц | Microsoft WebView2 (Chromium) |
-| Интерфейс | React 18, TypeScript, Tailwind CSS |
-| Интеграция с ОС | Win32 API |
+---
 
 ## 📦 Установка
 
@@ -192,6 +251,8 @@ flowchart TB
 3. Запустите его.
 
 **Автообновление:** браузер тихо проверяет новые релизы на GitHub в фоне. Подлинность обновления подтверждается подписью **Ed25519** (`tauri-plugin-updater`).
+
+---
 
 ## 🛠 Сборка из исходников
 
@@ -226,6 +287,8 @@ npm run tauri build
 
 </details>
 
+---
+
 ## ⚖ Дисклеймер
 
 Enzli Browser предназначен для защиты приватности, исследований и тестирования безопасности в рамках закона.
@@ -241,6 +304,6 @@ Enzli Browser предназначен для защиты приватност�
 
 <div align="center">
 
-**[⬆ Наверх](#-enzli-browser)**
+<a href="#-enzli-browser"><img src="https://img.shields.io/badge/%E2%AC%86%20%D0%9D%D0%90%D0%92%D0%95%D0%A0%D0%A5-7c3aed?style=flat-square&labelColor=0d0d14" alt="⬆ НАВЕРХ"></a>
 
 </div>
