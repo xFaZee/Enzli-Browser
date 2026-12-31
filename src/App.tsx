@@ -130,56 +130,6 @@ function NativeFindBar() {
     invoke('overlay', { label: 'find-bar', show: false, activate: false, x: 0, y: 0, w: 0, h: 0, data: null }).catch(() => {});
   };
 
-  const togglePalette = (next?: boolean) => {
-    setPaletteOpen(prev => {
-      const val = typeof next === 'boolean' ? next : !prev;
-      invoke('set_webview_hidden', { hidden: val }).catch(() => {});
-      return val;
-    });
-  };
-
-  const panicBurnSession = async () => {
-    const freshId = 't-' + Date.now();
-    setTabs([{ id: freshId, title: 'Новая вкладка', url: NEWTAB }]);
-    setActiveId(freshId);
-    setSplitId(null);
-    setPane('l');
-    localStorage.removeItem('enzli.history');
-    await invoke('suspend_all_webviews').catch(() => {});
-    await invoke('clear_browser_data', { cookies: true, cache: true, passwords: false }).catch(() => {});
-    await invoke('ghost_toggle', { enabled: true }).catch(() => {});
-    await invoke('ghost_rotate').catch(() => {});
-    await invoke('reset_tabs_for_ghost').catch(() => {});
-  };
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const hk = loadHotkeys();
-      if (matchesHotkey(e, hk.palette)) {
-        e.preventDefault();
-        togglePalette();
-        return;
-      }
-      if (e.key === 'Escape' && paletteOpen) {
-        e.preventDefault();
-        togglePalette(false);
-        return;
-      }
-      const tag = (e.target as HTMLElement)?.tagName;
-      const isInput = tag === 'INPUT' || tag === 'TEXTAREA';
-      if (matchesHotkey(e, hk.new_tab)) { e.preventDefault(); addTab(NEWTAB); }
-      else if (matchesHotkey(e, hk.close_tab)) { e.preventDefault(); closeTab(activeId); }
-      else if (matchesHotkey(e, hk.focus_url)) { e.preventDefault(); (document.querySelector('input[placeholder*="Поиск"]') as HTMLInputElement)?.focus(); }
-      else if (matchesHotkey(e, hk.toggle_split) && !isInput) { e.preventDefault(); setSplitId(s => s ? null : (tabs.find(t => t.id !== activeId)?.id || null)); }
-      else if (matchesHotkey(e, hk.open_settings)) { e.preventDefault(); addTab(SETTINGS_URL); }
-      else if (matchesHotkey(e, hk.open_extensions) && !isInput) { e.preventDefault(); localStorage.setItem('enzli.settings_sec', 'enzli://extensions'); const ex = tabs.find(t => t.url === SETTINGS_URL); if (ex) { setActiveId(ex.id); setPane('l'); window.dispatchEvent(new Event('enzli-ui-change')); } else { addTab(SETTINGS_URL); } }
-      else if (matchesHotkey(e, hk.rotate_ghost) && !isInput) { e.preventDefault(); invoke<any>('ghost_rotate').then(g => { window.dispatchEvent(new Event('enzli-ui-change')); if (g?.persona) { setExtNotice('Ghost: ' + g.persona); setTimeout(() => setExtNotice(''), 2500); } return invoke('reset_tabs_for_ghost'); }).catch(() => {}); }
-      else if (matchesHotkey(e, hk.panic_burn)) { e.preventDefault(); panicBurnSession(); }
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [paletteOpen, activeId, tabs]);
-
   return (
     <div className="w-full h-full flex items-center gap-1.5 px-3 rounded-xl bg-(--bg-card)/95 backdrop-blur-md border border-(--a)/70 shadow-[0_14px_34px_rgba(0,0,0,0.78),0_0_20px_color-mix(in_srgb,var(--a)_24%,transparent)] text-zinc-100 select-none">
       <Search className="w-3.5 h-3.5 text-(--a) shrink-0" />
