@@ -24,6 +24,8 @@ export function ProxyVlessCard({
   const [xrayNote, setXrayNote] = useState('');
   const [xrayOutdated, setXrayOutdated] = useState(false);
   const [cardMsg, setCardMsg] = useState('');
+  const [autoGhostGeo, setAutoGhostGeo] = useState(() => localStorage.getItem('enzli.ghost_auto_geo') !== '0');
+  const [syncedGeoLabel, setSyncedGeoLabel] = useState('');
   const [busy, setBusy] = useState(false);
 
   const refreshXray = () => {
@@ -57,6 +59,18 @@ export function ProxyVlessCard({
       setProxy('');
     }
     await syncCfg({ proxy: activeProxy, proxy_bypass: bypass });
+    if (on && localStorage.getItem('enzli.ghost_auto_geo') !== '0') {
+      invoke<{ ip?: string; geo?: string }>('check_external_ip')
+        .then(async res => {
+          const cc = (res?.geo || '').trim().toLowerCase();
+          if (cc) {
+            await invoke('ghost_toggle', { enabled: true }).catch(() => {});
+            const gp = await invoke<any>('ghost_set_geo', { preset: cc }).catch(() => null);
+            if (gp?.geo_label) setSyncedGeoLabel(gp.geo_label);
+          }
+        })
+        .catch(() => {});
+    }
   };
 
   const startNode = async (node: VlessNode) => {
@@ -262,6 +276,22 @@ export function ProxyVlessCard({
             </div>
           </div>
         )}
+      </div>
+
+      <div className="pt-2.5 border-t border-zinc-800/80 flex items-center justify-between gap-2">
+        <div className="min-w-0">
+          <div className="text-xs font-medium text-white">Авто-гео Ghost Identity под прокси</div>
+          <div className="text-[11px] text-zinc-400 truncate">
+            {syncedGeoLabel ? `Синхронизировано: ${syncedGeoLabel}` : 'Подбирает часовой пояс и координаты под страну узла'}
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => { const n = !autoGhostGeo; setAutoGhostGeo(n); localStorage.setItem('enzli.ghost_auto_geo', n ? '1' : '0'); }}
+          className={`h-7 px-3 rounded text-xs font-medium cursor-pointer shrink-0 ${autoGhostGeo ? 'bg-(--a) text-black' : 'bg-zinc-800 text-zinc-300'}`}
+        >
+          {autoGhostGeo ? 'Вкл' : 'Выкл'}
+        </button>
       </div>
     </div>
   );

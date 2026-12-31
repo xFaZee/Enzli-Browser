@@ -62,6 +62,7 @@ export function ExtensionsPanel() {
 
   useEffect(() => {
     refreshZap(); refreshShield(); refreshGhost();
+    window.addEventListener('enzli-ui-change', refreshGhost);
       const savedExcl = localStorage.getItem('enzli.zapret_exclude') === '1';
       invoke('zapret_set_exclude', { enabled: savedExcl, preset: '' }).catch(() => {});
       const unWd = listen<any>('zapret-watchdog', e => {

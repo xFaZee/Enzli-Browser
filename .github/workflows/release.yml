@@ -23,6 +23,20 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Extract release notes
+        id: notes
+        shell: pwsh
+        run: |
+          $md = Get-Content CHANGELOG.md -Raw -Encoding UTF8
+          if ($md -match '(?s)## v[^\r\n]+\r?\n(.*?)(?=\r?\n## v|$)') {
+            $body = $Matches[1].Trim()
+          } else {
+            $body = "Enzli Browser release"
+          }
+          "BODY<<EOF" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          $body | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "EOF" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
       - name: Build and Sign Tauri Release
         uses: tauri-apps/tauri-action@v0
         env:
@@ -32,6 +46,6 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: 'Enzli Browser ${{ github.ref_name }}'
-          releaseBody: 'Enzli Browser release with signed Windows installer and auto-updater manifest.'
+          releaseBody: ${{ steps.notes.outputs.BODY }}
           releaseDraft: false
           prerelease: false

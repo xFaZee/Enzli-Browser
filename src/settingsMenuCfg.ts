@@ -13,6 +13,7 @@ export const DEFAULT_MENU_ITEMS: SettingsMenuItemDef[] = [
   { id: 'privacy', label: 'Приватность и защита', group: 'settings', keywords: 'vless прокси xray dns doh webrtc куки очистка' },
   { id: 'cloud', label: 'Облако паролей', group: 'settings', keywords: 'пароли аккаунты pin totp сейф' },
   { id: 'appearance', label: 'Внешний вид', group: 'settings', keywords: 'тема скин шрифт виджеты масштаб меню' },
+  { id: 'hotkeys', label: 'Горячие клавиши', group: 'settings', keywords: 'хоткеи командная палитра ctrl+k' },
   { id: DOWNLOADS_URL, label: 'Загрузки', group: 'data', keywords: 'файлы скачивание папка' },
   { id: HISTORY_URL, label: 'История', group: 'data', keywords: 'посещения сайты журнал' },
   { id: BOOKMARKS_URL, label: 'Закладки', group: 'data', keywords: 'избранное ссылки' },

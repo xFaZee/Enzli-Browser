@@ -33,7 +33,18 @@ const GPUS: &[(&str, &str, &str, &str, &str)] = &[
 
 
 fn geo_info(preset: &str) -> (&'static str, &'static str, i32, f64, f64, &'static str, &'static str) {
-    match preset.trim() {
+    match preset.trim().to_ascii_lowercase().as_str() {
+        "fi" => ("fi", "Хельсинки, Финляндия (UTC+2)", -120, 60.1699, 24.9384, "GMT+0200", "Eastern European Standard Time"),
+        "se" => ("se", "Стокгольм, Швеция (UTC+1)", -60, 59.3293, 18.0686, "GMT+0100", "Central European Standard Time"),
+        "ee" => ("ee", "Таллин, Эстония (UTC+2)", -120, 59.4370, 24.7536, "GMT+0200", "Eastern European Standard Time"),
+        "lv" => ("lv", "Рига, Латвия (UTC+2)", -120, 56.9496, 24.1052, "GMT+0200", "Eastern European Standard Time"),
+        "us" => ("us", "Нью-Йорк, США (UTC-5)", 300, 40.7128, -74.0060, "GMT-0500", "Eastern Standard Time"),
+        "gb" | "uk" => ("gb", "Лондон, Великобритания (UTC+0)", 0, 51.5074, -0.1278, "GMT+0000", "Greenwich Mean Time"),
+        "fr" => ("fr", "Париж, Франция (UTC+1)", -60, 48.8566, 2.3522, "GMT+0100", "Central European Standard Time"),
+        "ch" => ("ch", "Цюрих, Швейцария (UTC+1)", -60, 47.3769, 8.5417, "GMT+0100", "Central European Standard Time"),
+        "tr" => ("tr", "Стамбул, Турция (UTC+3)", -180, 41.0082, 28.9784, "GMT+0300", "Turkey Standard Time"),
+        "jp" => ("jp", "Токио, Япония (UTC+9)", -540, 35.6762, 139.6503, "GMT+0900", "Tokyo Standard Time"),
+        "sg" => ("sg", "Сингапур (UTC+8)", -480, 1.3521, 103.8198, "GMT+0800", "Singapore Standard Time"),
         "kz" => ("kz", "Алматы, Казахстан (UTC+5)", -300, 43.2220, 76.8512, "GMT+0500", "Almaty Standard Time"),
         "am" => ("am", "Ереван, Армения (UTC+4)", -240, 40.1792, 44.4991, "GMT+0400", "Armenia Standard Time"),
         "kg" => ("kg", "Бишкек, Кыргызстан (UTC+6)", -360, 42.8746, 74.5698, "GMT+0600", "Kyrgyzstan Time"),
@@ -45,7 +56,18 @@ fn geo_info(preset: &str) -> (&'static str, &'static str, i32, f64, f64, &'stati
 }
 
 fn geo_tz_iana(preset: &str) -> &'static str {
-    match preset.trim() {
+    match preset.trim().to_ascii_lowercase().as_str() {
+        "fi" => "Europe/Helsinki",
+        "se" => "Europe/Stockholm",
+        "ee" => "Europe/Tallinn",
+        "lv" => "Europe/Riga",
+        "us" => "America/New_York",
+        "gb" | "uk" => "Europe/London",
+        "fr" => "Europe/Paris",
+        "ch" => "Europe/Zurich",
+        "tr" => "Europe/Istanbul",
+        "jp" => "Asia/Tokyo",
+        "sg" => "Asia/Singapore",
         "kz" => "Asia/Almaty",
         "am" => "Asia/Yerevan",
         "kg" => "Asia/Bishkek",

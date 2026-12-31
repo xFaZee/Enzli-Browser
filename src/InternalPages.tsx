@@ -3,10 +3,11 @@ import React, { useEffect, useState } from 'react';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { ThemeCanvas } from './ThemeCanvas';
 import { getEffectiveDimming, loadWallpaperCfg } from './wallpaperCfg';
-import { Bookmark, Blocks, Download, Eye, FolderOpen, History, Home, Cloud, Search, Shield, Trash2 } from 'lucide-react';
+import { Bookmark, Blocks, Download, Eye, FolderOpen, History, Home, Keyboard, Cloud, Search, Shield, Trash2 } from 'lucide-react';
 import { BOOKMARKS_URL, DOWNLOADS_URL, EXTENSIONS_URL, HISTORY_URL, Favicon, loadJson, saveJson } from './shared';
 import { ExtensionsPanel } from './ExtensionsPanel';
 import { SettingsPanel } from './SettingsPanel';
+import { HotkeysSettingsCard } from './HotkeysSettingsCard';
 import { DEFAULT_MENU_ITEMS, loadSettingsMenuCfg } from './settingsMenuCfg';
 
 export function pushHistory(title: string, url: string) {
@@ -45,13 +46,13 @@ export default function InternalPages({ url, onOpen }: { url: string; onOpen: (u
   const [bgAccentCol, setBgAccentCol] = useState(() => localStorage.getItem('enzli.bg_accent') || '');
   const [menuQuery, setMenuQuery] = useState('');
   useEffect(() => {
-    const onCh = () => { setMenuCfg(loadSettingsMenuCfg()); setWpCfg(loadWallpaperCfg()); setAccentCol(localStorage.getItem('enzli.accent') || '#7c3aed'); setBgAccentCol(localStorage.getItem('enzli.bg_accent') || ''); };
+    const onCh = () => { const nextSec = localStorage.getItem('enzli.settings_sec'); if (nextSec) { localStorage.removeItem('enzli.settings_sec'); setSec(nextSec); } setMenuCfg(loadSettingsMenuCfg()); setWpCfg(loadWallpaperCfg()); setAccentCol(localStorage.getItem('enzli.accent') || '#7c3aed'); setBgAccentCol(localStorage.getItem('enzli.bg_accent') || ''); };
     window.addEventListener('enzli-ui-change', onCh);
     return () => window.removeEventListener('enzli-ui-change', onCh);
   }, []);
 
   const iconMap: Record<string, any> = {
-    startup: Home, search: Search, privacy: Shield, cloud: Cloud, appearance: Eye,
+    startup: Home, search: Search, privacy: Shield, cloud: Cloud, appearance: Eye, hotkeys: Keyboard,
     [DOWNLOADS_URL]: Download, [HISTORY_URL]: History, [BOOKMARKS_URL]: Bookmark, [EXTENSIONS_URL]: Blocks,
   };
 
@@ -203,6 +204,7 @@ export default function InternalPages({ url, onOpen }: { url: string; onOpen: (u
 
           {sec === EXTENSIONS_URL && <ExtensionsPanel />}
           {sec === 'cloud' && <CloudVaultPanel onOpen={onOpen} />}
+          {sec === 'hotkeys' && <HotkeysSettingsCard />}
           {(sec === 'startup' || sec === 'search' || sec === 'privacy' || sec === 'appearance') && <SettingsPanel sec={sec} onOpen={onOpen} />}
         </section>
       </div>

@@ -11,7 +11,7 @@ import { getEffectiveDimming, loadWallpaperCfg } from './wallpaperCfg';
 import {
   CustomLayoutBar, DEFAULT_LAYOUT, PageLayoutState, WidgetKey
 } from './CustomLayoutBar';
-import { Favicon, Tab, hostOf } from './shared';
+import { Favicon, Tab, hostOf, loadJson } from './shared';
 
 const DEFAULT_TILES = [
   { name: 'Google', url: 'https://google.com' },
@@ -220,6 +220,61 @@ export default function NewTabPage({
     window.addEventListener('enzli-ui-change', onUi);
     return () => { clearInterval(t); clearInterval(s); window.removeEventListener('enzli-ui-change', onUi); };
   }, []);
+
+  const quickAddTile = (name: string, rawUrl: string) => {
+    const url = /^https?:\/\//i.test(rawUrl.trim()) ? rawUrl.trim() : `https://${rawUrl.trim()}`;
+    if (!url || tiles.some(x => x.url.replace(/\/$/, '') === url.replace(/\/$/, ''))) return;
+    const host = hostOf(url) || url;
+    const cleanName = (name || '').trim() || (host.split('.')[0]?.replace(/^./, c => c.toUpperCase()) || host);
+    const next = [...tiles, { name: cleanName, url }];
+    setTiles(next);
+    localStorage.setItem('enzli.tiles', JSON.stringify(next));
+    setTName(''); setTUrl(''); setAdding(false);
+  };
+
+  const getTileSuggestions = () => {
+    const existingHosts = new Set(tiles.map(t => hostOf(t.url).toLowerCase()));
+    const hist = loadJson<{ title?: string; url: string; ts?: number; count?: number }[]>('enzli.history', []);
+
+    // 1. ???????? ??????? (??????? ??????? ????????, ????? ????????? ?? ???????)
+    const recentMap = new Map<string, { name: string; url: string; host: string }>();
+    for (const tb of tabs) {
+      if (!tb.url || tb.url.startsWith('enzli://')) continue;
+      const h = hostOf(tb.url).toLowerCase();
+      if (!h || existingHosts.has(h) || recentMap.has(h)) continue;
+      recentMap.set(h, { name: (tb.title || h).slice(0, 28), url: tb.url, host: h });
+    }
+    for (const item of hist) {
+      if (!item.url || item.url.startsWith('enzli://')) continue;
+      const h = hostOf(item.url).toLowerCase();
+      if (!h || existingHosts.has(h) || recentMap.has(h)) continue;
+      recentMap.set(h, { name: (item.title || h).slice(0, 28), url: item.url, host: h });
+      if (recentMap.size >= 6) break;
+    }
+
+    // 2. ????? ?????????? (??????????? ?? ?????? ?? ???????)
+    const freqMap = new Map<string, { name: string; url: string; host: string; score: number }>();
+    hist.forEach((item, idx) => {
+      if (!item.url || item.url.startsWith('enzli://')) return;
+      const h = hostOf(item.url).toLowerCase();
+      if (!h || existingHosts.has(h)) return;
+      const weight = (item.count || 1) + Math.max(0, 10 - Math.floor(idx / 5));
+      const cur = freqMap.get(h);
+      if (cur) {
+        cur.score += weight;
+      } else {
+        const cleanH = h.replace(/^(www|en|ru|m)\./, '');
+        const pretty = cleanH.split('.')[0]?.replace(/^./, c => c.toUpperCase()) || cleanH;
+        freqMap.set(h, { name: pretty, url: `https://${h}`, host: h, score: weight });
+      }
+    });
+
+    const frequent = Array.from(freqMap.values())
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 6);
+
+    return { recent: Array.from(recentMap.values()).slice(0, 6), frequent };
+  };
 
   const addTile = (e: React.FormEvent) => {
     e.preventDefault();
@@ -450,14 +505,61 @@ export default function NewTabPage({
         </div>
       )}
 
-      {adding && (
-        <form onSubmit={addTile} className="relative z-10 mt-4 w-full max-w-xl p-3 rounded-xl bg-[#0c0c12] border border-zinc-800 flex gap-2">
-          <input value={tName} onChange={e => setTName(e.target.value)} placeholder="Название" className="w-36 h-8 px-2.5 rounded bg-[#08080c] border border-zinc-800 text-xs outline-none" />
-          <input value={tUrl} onChange={e => setTUrl(e.target.value)} placeholder="https://..." className="flex-1 h-8 px-2.5 rounded bg-[#08080c] border border-zinc-800 text-xs outline-none" />
-          <button type="submit" className="h-8 px-3 rounded bg-(--a) text-black font-medium text-xs">Добавить</button>
-          <button type="button" onClick={() => setAdding(false)} className="h-8 px-2.5 rounded border border-zinc-700 text-xs">Отмена</button>
-        </form>
-      )}
+      {adding && (() => {
+        const { recent, frequent } = getTileSuggestions();
+        return (
+          <div style={cardBgStyle} className="relative z-20 mt-4 w-full max-w-xl p-3.5 rounded-xl border border-zinc-800/90 shadow-2xl space-y-3">
+            <form onSubmit={addTile} className="flex gap-2">
+              <input value={tName} onChange={e => setTName(e.target.value)} placeholder="Название" className="w-36 h-8 px-2.5 rounded-lg bg-[#08080c] border border-zinc-800 focus:border-(--a) text-xs text-zinc-100 outline-none" />
+              <input value={tUrl} onChange={e => setTUrl(e.target.value)} placeholder="https://..." autoFocus className="flex-1 h-8 px-2.5 rounded-lg bg-[#08080c] border border-zinc-800 focus:border-(--a) text-xs text-zinc-100 outline-none" />
+              <button type="submit" className="h-8 px-3 rounded-lg bg-(--a) text-black font-semibold text-xs cursor-pointer hover:opacity-90">Добавить</button>
+              <button type="button" onClick={() => setAdding(false)} className="h-8 px-2.5 rounded-lg border border-zinc-700 hover:border-zinc-500 text-xs text-zinc-300 cursor-pointer">Отмена</button>
+            </form>
+
+            {recent.length > 0 && (
+              <div className="space-y-1.5 pt-1 border-t border-zinc-800/70">
+                <div className="text-[10px] font-medium uppercase tracking-wider text-zinc-500">Последние вкладки</div>
+                <div className="flex flex-wrap gap-1.5">
+                  {recent.map(item => (
+                    <button
+                      key={`rec-${item.host}`}
+                      type="button"
+                      onClick={() => quickAddTile(item.name, item.url)}
+                      title={item.url}
+                      className="h-7 px-2.5 rounded-lg bg-[#09090e] hover:bg-(--a)/15 border border-zinc-800 hover:border-(--a)/50 flex items-center gap-1.5 text-[11px] text-zinc-200 cursor-pointer transition max-w-[175px]"
+                    >
+                      <Favicon url={item.url} className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">{item.name}</span>
+                      <Plus className="w-3 h-3 text-(--a) shrink-0" />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {frequent.length > 0 && (
+              <div className="space-y-1.5 pt-1 border-t border-zinc-800/70">
+                <div className="text-[10px] font-medium uppercase tracking-wider text-zinc-500">Часто посещаемые</div>
+                <div className="flex flex-wrap gap-1.5">
+                  {frequent.map(item => (
+                    <button
+                      key={`freq-${item.host}`}
+                      type="button"
+                      onClick={() => quickAddTile(item.name, item.url)}
+                      title={item.host}
+                      className="h-7 px-2.5 rounded-lg bg-[#09090e] hover:bg-(--a)/15 border border-zinc-800 hover:border-(--a)/50 flex items-center gap-1.5 text-[11px] text-zinc-200 cursor-pointer transition max-w-[175px]"
+                    >
+                      <Favicon url={item.url} className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">{item.name}</span>
+                      <Plus className="w-3 h-3 text-(--a) shrink-0" />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {editMode && (
         <CustomLayoutBar
