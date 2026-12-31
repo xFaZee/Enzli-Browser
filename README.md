@@ -27,31 +27,30 @@
 
 </div>
 
-<!-- Раскомментируйте после загрузки скриншотов
 <div align="center">
-  <br><br>
-  </div>
--->
 
-<div align="center">
-  <a href="docs/screenshots/main.png"><img src="docs/screenshots/main.png" alt="Enzli Browser" width="94%"></a>
-  <br><br>
-  <table>
-    <tr>
-      <td align="center" width="33%">
-        <a href="docs/screenshots/privacy.png"><img src="docs/screenshots/privacy.png" alt="Privacy & Leak Tester" width="100%"></a>
-        <br><sub><b>🛡 Приватность и Leak Tester</b><br>Аудит утечек и Stealth Score</sub>
-      </td>
-      <td align="center" width="33%">
-        <a href="docs/screenshots/extensions.png"><img src="docs/screenshots/extensions.png" alt="Extensions & Modules" width="100%"></a>
-        <br><sub><b>🧩 Расширения и модули</b><br>Встроенные, Каталог Enzli и CWS</sub>
-      </td>
-      <td align="center" width="33%">
-        <a href="docs/screenshots/network.png"><img src="docs/screenshots/network.png" alt="Network, VLESS & Zapret" width="100%"></a>
-        <br><sub><b>🌐 Сеть, VLESS и Zapret</b><br>Маршрутизация и обход DPI</sub>
-      </td>
-    </tr>
-  </table>
+<a href="docs/screenshots/main.png"><img src="docs/screenshots/main.png" alt="Главное окно Enzli Browser" width="95%"></a>
+
+<table>
+<tr>
+<td width="33%" align="center" valign="top">
+<img src="https://img.shields.io/badge/PRIVACY-Leak%20Tester-10b981?style=for-the-badge&labelColor=0d0d14" alt="Privacy: Leak Tester"><br>
+<a href="docs/screenshots/privacy.png"><img src="docs/screenshots/privacy.png" alt="Приватность и Leak Tester" width="100%"></a><br>
+<sub>Аудит утечек и Stealth Score</sub>
+</td>
+<td width="33%" align="center" valign="top">
+<img src="https://img.shields.io/badge/MODULES-Extensions-7c3aed?style=for-the-badge&labelColor=0d0d14" alt="Modules: Extensions"><br>
+<a href="docs/screenshots/extensions.png"><img src="docs/screenshots/extensions.png" alt="Встроенные модули и расширения" width="100%"></a><br>
+<sub>Модули, Zapret и расширения CWS</sub>
+</td>
+<td width="33%" align="center" valign="top">
+<img src="https://img.shields.io/badge/NETWORK-Xray--core-06b6d4?style=for-the-badge&labelColor=0d0d14" alt="Network: Xray-core"><br>
+<a href="docs/screenshots/network.png"><img src="docs/screenshots/network.png" alt="VLESS и маршрутизация" width="100%"></a><br>
+<sub>VLESS и маршрутизация трафика</sub>
+</td>
+</tr>
+</table>
+
 </div>
 
 ---
