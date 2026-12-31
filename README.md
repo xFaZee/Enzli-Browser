@@ -29,12 +29,30 @@
 
 <!-- Раскомментируйте после загрузки скриншотов
 <div align="center">
-  <!-- <img src="docs/screenshots/main.png" alt="Главное окно" width="90%"> -->
   <br><br>
-  <!-- <img src="docs/screenshots/extensions.png" alt="Enzli Extensions" width="44%"> -->
-  <!-- <img src="docs/screenshots/network.png" alt="Сеть и туннели" width="44%"> -->
-</div>
+  </div>
 -->
+
+<div align="center">
+  <a href="docs/screenshots/main.png"><img src="docs/screenshots/main.png" alt="??????? ???? Enzli Browser" width="94%"></a>
+  <br><br>
+  <table>
+    <tr>
+      <td align="center" width="33%">
+        <a href="docs/screenshots/privacy.png"><img src="docs/screenshots/privacy.png" alt="??????????? ? Enzli Leak Tester" width="100%"></a>
+        <br><sub><b>?? ??????????? ? Leak Tester</b><br>????? ?????? ? Stealth Score</sub>
+      </td>
+      <td align="center" width="33%">
+        <a href="docs/screenshots/extensions.png"><img src="docs/screenshots/extensions.png" alt="?????????? ? ?????? Enzli" width="100%"></a>
+        <br><sub><b>?? ?????????? ? ??????</b><br>??????????, ??????? Enzli ? CWS</sub>
+      </td>
+      <td align="center" width="33%">
+        <a href="docs/screenshots/network.png"><img src="docs/screenshots/network.png" alt="????, VLESS ? Zapret DPI" width="100%"></a>
+        <br><sub><b>?? ????, VLESS ? Zapret</b><br>????????????? ? ????? DPI</sub>
+      </td>
+    </tr>
+  </table>
+</div>
 
 ---
 
