@@ -1,7 +1,7 @@
 {
   "$schema": "https://tauri.app",
   "productName": "Enzli Browser",
-  "version": "0.1.1",
+  "version": "0.1.0",
   "identifier": "com.enzli.browser",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -42,7 +42,7 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEU4MENERTI4ODYzQTBEMzQKUldRMERUcUdLTjRNNkc2MW43dXdxMFduWWdrU1U3dkIxOVg2M1ViMi8zSGhTMG1xWGhQYk4yc1gK",
       "endpoints": [
-        "https://github.com"
+        "https://github.com/xFaZee/Enzli-Browser/releases/latest/download/latest.json"
       ]
     }
   }
