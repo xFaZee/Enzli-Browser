@@ -34,21 +34,21 @@
 -->
 
 <div align="center">
-  <a href="docs/screenshots/main.png"><img src="docs/screenshots/main.png" alt="??????? ???? Enzli Browser" width="94%"></a>
+  <a href="docs/screenshots/main.png"><img src="docs/screenshots/main.png" alt="Enzli Browser" width="94%"></a>
   <br><br>
   <table>
     <tr>
       <td align="center" width="33%">
-        <a href="docs/screenshots/privacy.png"><img src="docs/screenshots/privacy.png" alt="??????????? ? Enzli Leak Tester" width="100%"></a>
-        <br><sub><b>?? ??????????? ? Leak Tester</b><br>????? ?????? ? Stealth Score</sub>
+        <a href="docs/screenshots/privacy.png"><img src="docs/screenshots/privacy.png" alt="Privacy & Leak Tester" width="100%"></a>
+        <br><sub><b>🛡 Приватность и Leak Tester</b><br>Аудит утечек и Stealth Score</sub>
       </td>
       <td align="center" width="33%">
-        <a href="docs/screenshots/extensions.png"><img src="docs/screenshots/extensions.png" alt="?????????? ? ?????? Enzli" width="100%"></a>
-        <br><sub><b>?? ?????????? ? ??????</b><br>??????????, ??????? Enzli ? CWS</sub>
+        <a href="docs/screenshots/extensions.png"><img src="docs/screenshots/extensions.png" alt="Extensions & Modules" width="100%"></a>
+        <br><sub><b>🧩 Расширения и модули</b><br>Встроенные, Каталог Enzli и CWS</sub>
       </td>
       <td align="center" width="33%">
-        <a href="docs/screenshots/network.png"><img src="docs/screenshots/network.png" alt="????, VLESS ? Zapret DPI" width="100%"></a>
-        <br><sub><b>?? ????, VLESS ? Zapret</b><br>????????????? ? ????? DPI</sub>
+        <a href="docs/screenshots/network.png"><img src="docs/screenshots/network.png" alt="Network, VLESS & Zapret" width="100%"></a>
+        <br><sub><b>🌐 Сеть, VLESS и Zapret</b><br>Маршрутизация и обход DPI</sub>
       </td>
     </tr>
   </table>
