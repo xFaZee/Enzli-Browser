@@ -27,6 +27,14 @@ let cargo = fs.readFileSync('src-tauri/Cargo.toml', 'utf8');
 cargo = cargo.replace(/^version\s*=\s*"[^"]+"/m, `version = "${ver}"`);
 writeAtomic('src-tauri/Cargo.toml', cargo);
 
+// 4. README.md badge
+if (fs.existsSync('README.md')) {
+  let md = fs.readFileSync('README.md', 'utf8');
+  md = md.replace(/badge\/Version-v[0-9.]+-7c3aed/g, `badge/Version-v${ver}-7c3aed`);
+  md = md.replace(/alt="Version v[0-9.]+"/g, `alt="Version v${ver}"`);
+  writeAtomic('README.md', md);
+}
+
 console.log(`?????? ????????? ?? ${ver} ? package.json, tauri.conf.json ? Cargo.toml`);
 
 execSync('git add .', { stdio: 'inherit' });

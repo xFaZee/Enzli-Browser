@@ -6,7 +6,7 @@
 
 Десктопный браузер для Windows на Tauri v2 и Rust
 
-<img src="https://img.shields.io/badge/Version-v0.1.1-7c3aed?style=for-the-badge&labelColor=0d0d14" alt="Version v0.1.1">
+<img src="https://img.shields.io/badge/Version-v0.1.0-7c3aed?style=for-the-badge&labelColor=0d0d14" alt="Version v0.1.0">
 <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-10b981?style=for-the-badge&labelColor=0d0d14" alt="License MIT"></a>
 <img src="https://img.shields.io/badge/Platform-Windows%20x64-06b6d4?style=for-the-badge&labelColor=0d0d14" alt="Platform Windows x64">
 

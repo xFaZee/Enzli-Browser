@@ -3,3 +3,4 @@ dist
 src-tauri/target
 *.tmp
 .DS_Store
+*.pdb
