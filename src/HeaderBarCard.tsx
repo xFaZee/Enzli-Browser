@@ -14,6 +14,7 @@ export function HeaderBarCard({
   const [headerH, setHeaderH] = useState<number>(readH);
   const [tabWidth, setTabWidth] = useState(() => localStorage.getItem('enzli.tab_width') || 'normal');
   const [tabClose, setTabClose] = useState(() => localStorage.getItem('enzli.tab_close') || 'always');
+  const [tabSleepIcon, setTabSleepIcon] = useState(() => localStorage.getItem('enzli.tab_sleep_icon') || 'always');
   const [addrWidth, setAddrWidth] = useState(() => localStorage.getItem('enzli.addr_width') || 'normal');
   const [addrProg, setAddrProg] = useState(() => localStorage.getItem('enzli.addr_progress') !== '0');
   const [, setTick] = useState(0);
@@ -23,6 +24,7 @@ export function HeaderBarCard({
       setHeaderH(readH());
       setTabWidth(localStorage.getItem('enzli.tab_width') || 'normal');
       setTabClose(localStorage.getItem('enzli.tab_close') || 'always');
+      setTabSleepIcon(localStorage.getItem('enzli.tab_sleep_icon') || 'always');
       setAddrWidth(localStorage.getItem('enzli.addr_width') || 'normal');
       setAddrProg(localStorage.getItem('enzli.addr_progress') !== '0');
       setTick(t => t + 1);
@@ -122,6 +124,27 @@ export function HeaderBarCard({
               type="button"
               onClick={() => setPref('enzli.tab_close', o.id, setTabClose)}
               className={`min-h-7 py-1.5 px-1 rounded border text-[11px] leading-tight flex items-center justify-center text-center cursor-pointer ${tabClose === o.id ? 'border-(--a) bg-(--a)/15 text-white font-medium' : 'border-zinc-800 bg-[#08080c] text-zinc-400'}`}
+            >
+              {o.l}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* 3.5 Иконка сна на вкладке */}
+      <div className="space-y-1.5">
+        <div className="text-[11px] font-medium text-zinc-300">Иконка сна на вкладке</div>
+        <div className="grid grid-cols-3 gap-1.5">
+          {[
+            { id: 'always', l: 'Всегда' },
+            { id: 'hover', l: 'При наведении' },
+            { id: 'hide', l: 'Скрыть' },
+          ].map(o => (
+            <button
+              key={o.id}
+              type="button"
+              onClick={() => setPref('enzli.tab_sleep_icon', o.id, setTabSleepIcon)}
+              className={`min-h-7 py-1.5 px-1 rounded border text-[11px] leading-tight flex items-center justify-center text-center cursor-pointer ${tabSleepIcon === o.id ? 'border-(--a) bg-(--a)/15 text-white font-medium' : 'border-zinc-800 bg-[#08080c] text-zinc-400'}`}
             >
               {o.l}
             </button>

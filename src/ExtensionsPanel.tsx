@@ -51,7 +51,7 @@ export function ExtensionsPanel() {
         invoke<any>('zapret_check_update').then(res => {
           if (!res?.installed) return;
           const note = res.outdated
-            ? `Устарело (${res.local || '?'} → ${res.remote})`
+            ? `Устарело (${res.local || '?'} в†’ ${res.remote})`
             : res.remote ? `Последняя версия (${res.remote})`
             : res.local ? `Последняя версия (${res.local})` : '';
           if (note) { localStorage.setItem('enzli.zapret_update_state', note); setZapNote(note); }
@@ -147,7 +147,7 @@ export function ExtensionsPanel() {
     try {
       if (id === 'shield') {
         await invoke('shield_toggle', { enabled: true }).catch(() => {});
-        await invoke('shield_update').catch(() => {});
+        await invoke('shield_update_uassets').catch(() => {});
         setPinShield(true); localStorage.setItem('enzli.pin_shield', '1');
       } else if (id === 'zapret') {
         await invoke('zapret_install').catch(() => {});
@@ -312,14 +312,14 @@ export function ExtensionsPanel() {
                 >
                   <option value="auto">Гео: Системная</option>
                   <optgroup label="СНГ">
-                    <option value="kz">🇰🇿 Казахстан · Алматы (UTC+5)</option>
-                    <option value="am">🇦🇲 Армения · Ереван (UTC+4)</option>
-                    <option value="kg">🇰🇬 Кыргызстан · Бишкек (UTC+6)</option>
+                    <option value="kz">рџ‡°рџ‡ї Казахстан · Алматы (UTC+5)</option>
+                    <option value="am">рџ‡¦рџ‡І Армения · Ереван (UTC+4)</option>
+                    <option value="kg">рџ‡°рџ‡¬ Кыргызстан · Бишкек (UTC+6)</option>
                   </optgroup>
                   <optgroup label="Европа">
-                    <option value="de">🇩🇪 Германия · Франкфурт (UTC+1)</option>
-                    <option value="nl">🇳🇱 Нидерланды · Амстердам (UTC+1)</option>
-                    <option value="pl">🇵🇱 Польша · Варшава (UTC+1)</option>
+                    <option value="de">рџ‡©рџ‡Є Германия · Франкфурт (UTC+1)</option>
+                    <option value="nl">рџ‡ірџ‡± Нидерланды · Амстердам (UTC+1)</option>
+                    <option value="pl">рџ‡µрџ‡± Польша · Варшава (UTC+1)</option>
                   </optgroup>
                 </select>
               </div>
@@ -441,7 +441,7 @@ export function ExtensionsPanel() {
                   }}
                   className="h-8 px-3 rounded border border-zinc-700 hover:border-zinc-500 text-xs text-zinc-200 flex items-center gap-1.5 cursor-pointer"
                 >
-                  <RefreshCw className={`w-3.5 h-3.5 ${shieldBusy ? 'animate-spin' : ''}`} /> {shieldBusy ? (shieldProgress || 'Обновление баз...') : 'Обновить uAssets'}
+                  <RefreshCw className={`w-3.5 h-3.5 ${shieldBusy ? 'animate-spin' : ''}`} /> {shieldBusy ? (shieldProgress || 'Обновление Р±Р°Р·...') : 'Обновить uAssets'}
                 </button>
               </div>
             
@@ -545,7 +545,7 @@ export function ExtensionsPanel() {
                         <Square className="w-3.5 h-3.5" /> Остановить
                       </button>
                     )}
-                    <button type="button" disabled={zapBusy} onClick={async () => { setZapBusy(true); setZapNote('Идёт обновление...'); try { await invoke('zapret_install'); localStorage.removeItem('enzli.zapret_update_state'); refreshZap(); } catch (e: any) { setZapNote(String(e)); } setZapBusy(false); }} className="h-8 px-2.5 rounded border border-zinc-700 hover:border-zinc-500 text-xs text-zinc-300 flex items-center gap-1.5 cursor-pointer disabled:opacity-40">
+                    <button type="button" disabled={zapBusy} onClick={async () => { setZapBusy(true); setZapNote('РРґС‘С‚ обновление...'); try { await invoke('zapret_install'); localStorage.removeItem('enzli.zapret_update_state'); refreshZap(); } catch (e: any) { setZapNote(String(e)); } setZapBusy(false); }} className="h-8 px-2.5 rounded border border-zinc-700 hover:border-zinc-500 text-xs text-zinc-300 flex items-center gap-1.5 cursor-pointer disabled:opacity-40">
                       <RefreshCw className="w-3.5 h-3.5" /> Обновить
                     </button>
                   </div>
@@ -699,7 +699,7 @@ export function ExtensionsPanel() {
               <div className="flex gap-2">
                 <input value={cwsInput} onChange={e => setCwsInput(e.target.value)} placeholder="Ссылка или ID из Chrome Web Store..." className="flex-1 h-8 px-3 rounded bg-[#08080c] border border-zinc-800 text-xs text-zinc-100 outline-none" />
                 <button type="button" disabled={cwsBusy} onClick={installCws} className="h-8 px-3 rounded bg-(--a) text-black font-medium text-xs cursor-pointer">{cwsBusy ? '...' : 'Установить'}</button>
-                <button type="button" onClick={addFolder} className="h-8 px-3 rounded border border-zinc-700 text-xs text-zinc-200 flex items-center gap-1.5 cursor-pointer"><FolderOpen className="w-3.5 h-3.5" /> Из папки</button>
+                <button type="button" onClick={addFolder} className="h-8 px-3 rounded border border-zinc-700 text-xs text-zinc-200 flex items-center gap-1.5 cursor-pointer"><FolderOpen className="w-3.5 h-3.5" /> РР· папки</button>
               </div>
               {msg && <div className="text-[11px] text-(--a)">{msg}</div>}
             </div>

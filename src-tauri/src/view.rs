@@ -183,7 +183,17 @@ pub fn hook(app: &tauri::AppHandle, wv: &tauri::Webview) {
             let mut on = Default::default();
             s.ContainsFullScreenElement(&mut on)?;
             let (on, l) = (on.as_bool(), label.clone());
-            later(&app, move |a| fullscreen(&a, |s| { s.tab = on.then_some(l); if !on { s.f11 = false; } }));
+            later(&app, move |a| {
+                fullscreen(&a, |st| {
+                    if on {
+                        st.tab = Some(l);
+                    } else if st.tab.as_deref() == Some(l.as_str()) {
+                        st.tab = None;
+                        st.f11 = false;
+                    }
+                });
+                crate::layout::apply(&a);
+            });
             Ok(())
         }));
         let _ = core.add_ContainsFullScreenElementChanged(&fs, &mut tok);

@@ -106,6 +106,7 @@ pub fn apply_win(app: &tauri::AppHandle, win_id: &str) {
         applied_map.insert(label.clone(), sig);
 
         if let Some((x, pw)) = rect {
+            crate::native_resume_webview(&wv);
             let _ = wv.set_position(LogicalPosition::new(x, y + inset));
             let _ = wv.set_size(LogicalSize::new(pw, h - inset));
             let _ = wv.show();
@@ -151,10 +152,14 @@ pub async fn set_layout(app: tauri::AppHandle, win_id: Option<String>, left: Opt
     {
         let _guard = l.create.lock().unwrap();
         for p in [&left, &right].into_iter().flatten() {
+            if !(p.url.starts_with("http://") || p.url.starts_with("https://")) {
+                st.tab_target_url.lock().unwrap().remove(&p.label);
+            }
             if web(&left).as_ref() == Some(&p.label) || web(&right).as_ref() == Some(&p.label) {
                 l.tab_owner.lock().unwrap().insert(p.label.clone(), wid.clone());
                 st.tab_last_used.lock().unwrap().insert(p.label.clone(), std::time::Instant::now());
                 ensure_tab_wv(&app, &st, &wid, &p.label, &p.url);
+                if let Some(wv) = app.get_webview(&p.label) { crate::native_resume_webview(&wv); }
             }
         }
     }
@@ -167,8 +172,14 @@ pub async fn navigate_tab_webview(app: tauri::AppHandle, label: String, mut url:
     if app.state::<AppState>().cfg.lock().unwrap().https_only {
         if let Some(rest) = url.strip_prefix("http://") { url = format!("https://{rest}"); }
     }
-    if let (Some(wv), Ok(u)) = (app.get_webview(&label), url::Url::parse(&url)) {
-        let _ = wv.navigate(u);
+    let Ok(u) = url::Url::parse(&url) else { return; };
+    app.state::<AppState>().tab_target_url.lock().unwrap().insert(label.clone(), url.clone());
+    for _ in 0..15 {
+        if let Some(wv) = app.get_webview(&label) {
+            let _ = wv.navigate(u);
+            return;
+        }
+        let _ = tauri::async_runtime::spawn_blocking(|| std::thread::sleep(std::time::Duration::from_millis(25))).await;
     }
 }
 

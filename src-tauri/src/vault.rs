@@ -336,7 +336,7 @@ pub fn cloud_import_bundle(bundle: String, state: tauri::State<VaultState>) -> R
     save_disk_encrypted(state.pin_hash.lock().unwrap().clone(), &list, &sec)?;
     Ok(added)
 }
-#[allow(dead_code)] fn b64_encode(bytes: &[u8]) -> String {
+#[allow(dead_code)] pub(crate) fn b64_encode(bytes: &[u8]) -> String {
     const TBL: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
     for chunk in bytes.chunks(3) {

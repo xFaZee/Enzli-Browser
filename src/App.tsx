@@ -8,16 +8,14 @@ import React, { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { emit, listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import {
-  ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Copy, Home, Minus,
-  Plus, RotateCw, Search, ArrowLeftRight, Columns2, Settings, Square, X
-} from 'lucide-react';
+import { Moon, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Copy, Home, Minus,
+  Plus, RotateCw, Search, ArrowLeftRight, Columns2, Settings, Square, X } from 'lucide-react';
 import NewTabPage from './NewTabPage';
 import InternalPages, { pushHistory, updateHistoryTitle } from './InternalPages';
 import { BookmarksDropdown, BookmarksPanel, DownloadsPanel, ExtensionsPanelPopup, RightHeaderMenus, TabsPanelPopup } from './HeaderMenus';
 import {
   NEWTAB, SETTINGS_URL, Favicon, ObsidianShard, Tab,
-  isSearchInput, isWeb, loadJson, saveJson, toUrl
+  formatDisplayUrl, isSearchInput, isWeb, loadJson, repairMojibake, saveJson, toUrl
 } from './shared';
 
 const appWindow = getCurrentWindow();
@@ -90,7 +88,7 @@ function initSession(): { tabs: Tab[]; activeId: string; lazySleep: Record<strin
     const saved = JSON.parse(localStorage.getItem('enzli.session_tabs') || '[]');
     if (Array.isArray(saved) && saved.length > 0) {
       const restored: Tab[] = saved.map((t: any, i: number) => ({
-        id: `tab-${base}-${i + 1}`, title: String(t.title || 'Новая вкладка'), url: String(t.url || NEWTAB)
+        id: `tab-${base}-${i + 1}`, title: repairMojibake(String(t.title || 'Новая вкладка')), url: repairMojibake(String(t.url || NEWTAB))
       }));
       const idx = Number(localStorage.getItem('enzli.session_idx') || '0');
       const actTab = restored[idx] || restored[0];
@@ -239,6 +237,7 @@ export default function App() {
   const [headerH, setHeaderH] = useState(() => Number(localStorage.getItem('enzli.header_h') || (localStorage.getItem('enzli.compact') === '1' ? '40' : '50')));
   const [tabWidth, setTabWidth] = useState(() => localStorage.getItem('enzli.tab_width') || 'normal');
   const [tabClose, setTabClose] = useState(() => localStorage.getItem('enzli.tab_close') || 'always');
+  const [tabSleepIcon, setTabSleepIcon] = useState(() => localStorage.getItem('enzli.tab_sleep_icon') || 'always');
   const [addrWidth, setAddrWidth] = useState(() => localStorage.getItem('enzli.addr_width') || 'normal');
   const [addrProg, setAddrProg] = useState(() => localStorage.getItem('enzli.addr_progress') !== '0');
   const [showHomeBtn, setShowHomeBtn] = useState(() => localStorage.getItem('enzli.home_btn') !== '0');
@@ -365,7 +364,7 @@ export default function App() {
       setShowCountBtn(localStorage.getItem('enzli.cnt_btn') !== '0');
       setHeaderH(Number(localStorage.getItem('enzli.header_h') || (localStorage.getItem('enzli.compact') === '1' ? '40' : '50')));
       setTabWidth(localStorage.getItem('enzli.tab_width') || 'normal');
-      setTabClose(localStorage.getItem('enzli.tab_close') || 'always');
+      setTabClose(localStorage.getItem('enzli.tab_close') || 'always'); setTabSleepIcon(localStorage.getItem('enzli.tab_sleep_icon') || 'always');
       setAddrWidth(localStorage.getItem('enzli.addr_width') || 'normal');
       setAddrProg(localStorage.getItem('enzli.addr_progress') !== '0');
       setSuggestOn(localStorage.getItem('enzli.suggest') !== '0');
@@ -396,15 +395,28 @@ export default function App() {
         extensions: getExtPaths()
       }
     }).catch(() => {});
-    if (localStorage.getItem('enzli.zapret_autostart') === '1') {
+    const runZapretAuto = async (force = false) => {
+      if (localStorage.getItem('enzli.zapret_autostart') !== '1') return;
+      const excl = localStorage.getItem('enzli.zapret_exclude') === '1';
       const pr = localStorage.getItem('enzli.zapret_preset') || 'general.bat';
-      invoke('zapret_start', { preset: pr }).catch(() => {});
-    }
+      await invoke('zapret_set_exclude', { enabled: excl, preset: pr }).catch(() => {});
+      await invoke('zapret_start', { preset: pr, force }).catch(() => {});
+    };
+    runZapretAuto(true);
+    let lastAutoSig = `${localStorage.getItem('enzli.zapret_autostart')}|${localStorage.getItem('enzli.zapret_preset')}|${localStorage.getItem('enzli.zapret_exclude')}`;
+    const onHydratedZap = () => {
+      const sig = `${localStorage.getItem('enzli.zapret_autostart')}|${localStorage.getItem('enzli.zapret_preset')}|${localStorage.getItem('enzli.zapret_exclude')}`;
+      if (sig !== lastAutoSig) {
+        lastAutoSig = sig;
+        runZapretAuto(true);
+      }
+    };
+    window.addEventListener('enzli-ui-change', onHydratedZap);
     invoke<any>('zapret_check_update')
       .then(res => {
         if (!res?.installed) return;
         const note = res.outdated
-          ? `Устарело (${res.local || '?'} → ${res.remote})`
+          ? `Устарело (${res.local || '?'} в†’ ${res.remote})`
           : res.remote
             ? `Последняя версия (${res.remote})`
             : res.local
@@ -432,11 +444,11 @@ export default function App() {
   useEffect(() => {
     const uLoad = listen<any>('tab-loading', e => { if (e.payload?.label && tabsRef.current.some(x => x.id === e.payload.label)) setTabLoading(e.payload.label, Boolean(e.payload.loading)); });
     const u1 = listen<any>('tab-url', e => {
-      setTabs(ts => ts.map(t => (t.id === e.payload.label && !t.url.startsWith('enzli://') ? { ...t, url: e.payload.url } : t)));
+      setTabs(ts => ts.map(t => (t.id === e.payload.label && !t.url.startsWith('enzli://') ? { ...t, url: repairMojibake(String(e.payload.url || '')) } : t)));
       pushHistory('', e.payload.url);
     });
     const u2 = listen<any>('tab-title', e => {
-      const { label, title } = e.payload;
+      const label = e.payload?.label; const title = typeof e.payload?.title === 'string' ? repairMojibake(e.payload.title) : e.payload?.title;
       if (typeof title === 'string' && title.startsWith('__ENZLI_URL__:')) return;
       if (typeof title === 'string' && title.startsWith('__ENZLI_EXT__:')) {
         runCwsInstall(title.slice(14));
@@ -486,7 +498,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!focused) setAddr(act.url === NEWTAB ? '' : act.url);
+    if (!focused) setAddr(act.url === NEWTAB ? '' : formatDisplayUrl(act.url));
   }, [act.id, act.url, focused]);
 
   useEffect(() => {
@@ -543,28 +555,17 @@ export default function App() {
   }, [cur.id, splitTab?.id]);
 
   useEffect(() => {
-    const onSuspendBg = () => {
-      setSleepingIds(prev => {
-        const next = { ...prev };
-        tabs.forEach(t => { if (t.id !== cur.id && t.id !== splitTab?.id && isWeb(t.url)) next[t.id] = true; });
-        return next;
-      });
+
+    const syncMemSaver = () => {
+      const raw = localStorage.getItem('enzli.sleep_mins');
+      const mins = raw === null ? 0 : Math.max(0, Number(raw) || 0);
+      const wl = (localStorage.getItem('enzli.sleep_whitelist') || '').split(/[,\n]+/).map(s => s.trim()).filter(Boolean);
+      const skipMedia = localStorage.getItem('enzli.sleep_skip_media') !== '0';
+      invoke('set_memory_saver', { minutes: mins, whitelist: wl, skipMedia }).catch(() => {});
     };
-    window.addEventListener('enzli-suspend-bg', onSuspendBg);
-    const iv = setInterval(() => {
-      const mins = Number(localStorage.getItem('enzli.sleep_mins') || '15');
-      if (!mins || mins <= 0) return;
-      const cutoff = Date.now() - mins * 60_000;
-      tabs.forEach(t => {
-        if (t.id === cur.id || t.id === splitTab?.id || !isWeb(t.url) || sleepingIds[t.id]) return;
-        const last = lastActiveRef.current[t.id] || (lastActiveRef.current[t.id] = Date.now());
-        if (last < cutoff) {
-          invoke('suspend_tab_webview', { label: t.id }).catch(() => {});
-          setSleepingIds(prev => ({ ...prev, [t.id]: true }));
-        }
-      });
-    }, 15000);
-    return () => { window.removeEventListener('enzli-suspend-bg', onSuspendBg); clearInterval(iv); };
+    syncMemSaver();
+    window.addEventListener('enzli-ui-change', syncMemSaver);
+    return () => { window.removeEventListener('enzli-ui-change', syncMemSaver); };
   }, [tabs, cur.id, splitTab?.id]);
 
   useEffect(() => {
@@ -740,7 +741,6 @@ export default function App() {
     await invoke('clear_browser_data', { cookies: true, cache: true, passwords: false }).catch(() => {});
     await invoke('ghost_toggle', { enabled: true }).catch(() => {});
     await invoke('ghost_rotate').catch(() => {});
-    await invoke('reset_tabs_for_ghost').catch(() => {});
   };
 
   useEffect(() => {
@@ -756,7 +756,7 @@ export default function App() {
       else if (matchesHotkey(e, hk.toggle_split) && !isInput) { e.preventDefault(); setSplitId(s => s ? null : (tabs.find(t => t.id !== activeId)?.id || null)); }
       else if (matchesHotkey(e, hk.open_settings)) { e.preventDefault(); addTab(SETTINGS_URL); }
       else if (matchesHotkey(e, hk.open_extensions) && !isInput) { e.preventDefault(); localStorage.setItem('enzli.settings_sec', 'enzli://extensions'); const ex = tabs.find(t => t.url === SETTINGS_URL); if (ex) { setActiveId(ex.id); setPane('l'); window.dispatchEvent(new Event('enzli-ui-change')); } else { addTab(SETTINGS_URL); } }
-      else if (matchesHotkey(e, hk.rotate_ghost) && !isInput) { e.preventDefault(); invoke<any>('ghost_rotate').then(g => { window.dispatchEvent(new Event('enzli-ui-change')); if (g?.persona) { setExtNotice('Ghost: ' + g.persona); setTimeout(() => setExtNotice(''), 2500); } return invoke('reset_tabs_for_ghost'); }).catch(() => {}); }
+      else if (matchesHotkey(e, hk.rotate_ghost) && !isInput) { e.preventDefault(); invoke<any>('ghost_rotate').then(g => { window.dispatchEvent(new Event('enzli-ui-change')); if (g?.persona) { setExtNotice('Ghost: ' + g.persona); setTimeout(() => setExtNotice(''), 2500); }  }).catch(() => {}); }
       else if (matchesHotkey(e, hk.panic_burn)) { e.preventDefault(); panicBurnSession(); }
     };
     window.addEventListener('keydown', onKey, true);
@@ -847,7 +847,8 @@ export default function App() {
               className={`group relative flex items-center ${tabWidth === 'icon' ? 'w-8 justify-center px-1.5 shrink-0' : tabWidth === 'compact' ? 'gap-1.5 w-[104px] px-2 shrink-0' : 'gap-1.5 flex-1 min-w-[34px] max-w-[155px] px-2'} h-7 rounded-lg text-xs cursor-pointer transition-all ${t.id === activeId ? 'bg-[#161621] text-white border border-(--a)/50' : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200'}`}
             >
               <Favicon url={t.url} className="w-3.5 h-3.5 shrink-0" />{Boolean(loadingTabs[t.id]) && <span className="pointer-events-none absolute left-0 bottom-0 h-[2px] bg-(--a) enzli-progress-fill" />}
-              {tabWidth !== 'icon' && <span className="truncate flex-1">{t.title || 'Новая вкладка'}</span>}
+              {tabWidth !== 'icon' && <span className={`truncate flex-1 ${sleepingIds[t.id] ? 'opacity-55' : ''}`}>{t.title || 'Новая вкладка'}</span>}
+              {tabWidth !== 'icon' && sleepingIds[t.id] && tabSleepIcon !== 'hide' && <span title="Вкладка в режиме сна (ОЗУ сжато)" className={`${tabSleepIcon === 'hover' ? 'opacity-0 group-hover:opacity-85' : 'opacity-85'} text-(--a) transition-opacity shrink-0`}><Moon className="w-3 h-3" /></span>}
               {tabWidth !== 'icon' && tabClose !== 'hide' && (
                 <button type="button" onClick={e => { e.stopPropagation(); closeTab(t.id); }} className={`${tabClose === 'hover' ? 'opacity-0 group-hover:opacity-100' : 'opacity-65 hover:opacity-100'} hover:text-red-400 transition-opacity`}>
                   <X className="w-3 h-3" />
@@ -883,10 +884,14 @@ export default function App() {
           <form ref={addrFormRef}
             onSubmit={e => {
               e.preventDefault();
-              const pick = hintIdx >= 0 && hints[hintIdx] ? hints[hintIdx] : addr;
+              const curVal = addrInputRef.current?.value ?? addr;
+              const pick = (hintIdx >= 0 && hints[hintIdx] ? hints[hintIdx] : curVal).trim();
+              if (!pick) return;
+              setHints([]);
+              setHintIdx(-1);
+              open(pick);
               setFocused(false);
               addrInputRef.current?.blur();
-              open(pick);
             }}
             className={`relative overflow-hidden ${addrWidth === 'wide' ? 'w-[460px]' : addrWidth === 'flex' ? 'w-[42vw] max-w-[640px] min-w-[260px]' : 'w-[320px]'} flex items-center h-7 px-2.5 rounded-lg bg-[#14141c] border border-zinc-800 focus-within:border-(--a) gap-2 transition-[width] duration-200`}
           >
@@ -894,7 +899,7 @@ export default function App() {
             <input ref={addrInputRef}
               value={addr}
               onChange={e => { setAddr(e.target.value); if (!focused) setFocused(true); }}
-              onFocus={() => setFocused(true)}
+              onFocus={e => { setFocused(true); e.currentTarget.select(); }}
               onKeyDown={e => {
                 if (e.key === 'Escape') { setFocused(false); addrInputRef.current?.blur(); }
                 else if (e.key === 'ArrowDown' && hints.length > 0) { e.preventDefault(); setHintIdx(i => (i + 1) % hints.length); }
@@ -992,7 +997,7 @@ export default function App() {
       </header>
       <main onClick={closeAllOverlays} className="flex-1 relative overflow-hidden">
         <div style={{ width: splitTab ? `calc(${splitRatio * 100}% - 12px)` : '100%' }} onPointerDown={() => setPane('l')} className={`h-full relative overflow-hidden ${splitTab && act.id === cur.id ? 'border-t-[3px] border-(--a) ' : ''}bg-[#09090d]`}>
-          {cur.url === NEWTAB && (
+{cur.url === NEWTAB && (
             <NewTabPage {...({ tabs, activeId, onSelectTab: setActiveId, onOpen: open, onOpenNewTab: (u: string) => addTab(u) } as any)} />
           )}
           {cur.url.startsWith('enzli://') && cur.url !== NEWTAB && (

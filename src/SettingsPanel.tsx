@@ -1,3 +1,4 @@
+import { Moon } from 'lucide-react';
 import { exportProfileBackup, importProfileBackup } from './settingsStore';
 import React, { useEffect, useState } from 'react';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
@@ -226,7 +227,10 @@ export function SettingsPanel({ sec, onOpen }: { sec: string; onOpen?: (u: strin
   const [stUrls, setStUrls] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem('enzli.startup_urls') || '[]'); } catch { return []; } });
   const [newUrl, setNewUrl] = useState('');
   const [restMode, setRestMode] = useState(() => localStorage.getItem('enzli.restore_mode') || 'lazy');
-  const [sleepM, setSleepM] = useState(() => Number(localStorage.getItem('enzli.sleep_mins') || '15'));
+  const [sleepM, setSleepM] = useState(() => { const v = localStorage.getItem('enzli.sleep_mins'); return v === null ? 0 : Math.max(0, Number(v) || 0); });
+  const [sleepWl, setSleepWl] = useState(() => localStorage.getItem('enzli.sleep_whitelist') || '');
+  const [tabSleepIcon, setTabSleepIcon] = useState(() => localStorage.getItem('enzli.tab_sleep_icon') || 'always');
+  const [skipMedia, setSkipMedia] = useState(() => localStorage.getItem('enzli.sleep_skip_media') !== '0');
   const [confClose, setConfClose] = useState(() => localStorage.getItem('enzli.confirm_close') !== '0');
   const [confLim, setConfLim] = useState(() => Number(localStorage.getItem('enzli.confirm_limit') || '5'));
   const [stats, setStats] = useState({ wvMb: 0, act: 0, tot: 0, shieldOn: false, zapOn: false });
@@ -350,14 +354,85 @@ export function SettingsPanel({ sec, onOpen }: { sec: string; onOpen?: (u: strin
         </div>
         <div className="p-4 rounded-lg bg-[#0c0c12] border border-zinc-800 space-y-3">
           <div className="flex items-center justify-between">
-            <div><div className="text-xs font-semibold text-white">Управление памятью вкладок (Tab Sleeping)</div><div className="text-[11px] text-zinc-400 mt-0.5">Выгрузка фоновых WebView2 из ОЗУ · Активно: {stats.act} ({stats.wvMb} МБ)</div></div>
+            <div className="flex items-start gap-2.5"><div className="w-7 h-7 rounded-lg bg-(--a)/15 border border-(--a)/40 flex items-center justify-center shrink-0 mt-0.5"><Moon className="w-3.5 h-3.5 text-(--a)" /></div><div><div className="text-xs font-semibold text-white">Управление памятью вкладок (Tab Sleeping)</div><div className="text-[11px] text-zinc-400 mt-0.5">Выгрузка фоновых WebView2 из ОЗУ · Активно: {stats.act} ({stats.wvMb} МБ)</div></div></div>
             <button type="button" onClick={() => invoke('suspend_all_webviews').then(() => { window.dispatchEvent(new Event('enzli-suspend-bg')); setMsg('Фоновые вкладки усыплены'); }).catch(() => {})} className="h-7 px-3 rounded border border-(--a)/50 bg-(--a)/10 hover:bg-(--a)/20 text-(--a) text-xs font-medium cursor-pointer">Усыпить фоновые сейчас</button>
           </div>
           <div className="grid grid-cols-5 gap-2">
             {[{ m: 0, l: 'Выкл' }, { m: 5, l: '5 мин' }, { m: 15, l: '15 мин' }, { m: 30, l: '30 мин' }, { m: 60, l: '1 час' }].map(o => (
-              <button key={o.m} type="button" onClick={() => { setSleepM(o.m); localStorage.setItem('enzli.sleep_mins', String(o.m)); window.dispatchEvent(new Event('enzli-ui-change')); setMsg('Таймер обновлён'); }} className={`h-8 rounded border text-xs cursor-pointer ${sleepM === o.m ? 'border-(--a) bg-(--a)/15 text-white font-medium' : 'border-zinc-800 bg-[#08080c] text-zinc-400'}`}>{o.l}</button>
+              <button key={o.m} type="button" onClick={() => {
+                setSleepM(o.m);
+                localStorage.setItem('enzli.sleep_mins', String(o.m));
+                const wl = sleepWl.split(/[,\n]+/).map(s => s.trim()).filter(Boolean);
+                invoke('set_memory_saver', { minutes: o.m, whitelist: wl, skipMedia }).catch(() => {});
+                window.dispatchEvent(new Event('enzli-ui-change'));
+                setMsg(o.m === 0 ? 'Автоусыпление выключено' : `Таймер сна: ${o.l}`);
+              }} className={`h-8 rounded border text-xs cursor-pointer flex items-center justify-center gap-1.5 ${sleepM === o.m ? 'border-(--a) bg-(--a)/15 text-white font-medium' : 'border-zinc-800 bg-[#08080c] text-zinc-400'}`}>{o.m > 0 && <Moon className="w-3 h-3 opacity-80" />}{o.l}</button>
             ))}
           </div>
+          <div className="pt-2 border-t border-zinc-800/70 flex items-center justify-between gap-3">
+            <div>
+              <div className="text-xs font-medium text-white">Иконка сна в шапке вкладки</div>
+              <div className="text-[11px] text-zinc-400">Отображение индикатора усыплённой вкладки</div>
+            </div>
+            <div className="grid grid-cols-3 gap-1.5 w-[260px] shrink-0">
+              {[
+                { id: 'always', l: 'Всегда' },
+                { id: 'hover', l: 'Наведение' },
+                { id: 'hide', l: 'Скрыть' },
+              ].map(o => (
+                <button
+                  key={o.id}
+                  type="button"
+                  onClick={() => {
+                    setTabSleepIcon(o.id);
+                    localStorage.setItem('enzli.tab_sleep_icon', o.id);
+                    window.dispatchEvent(new Event('enzli-ui-change'));
+                  }}
+                  className={`h-7 px-2 rounded border text-[11px] cursor-pointer ${tabSleepIcon === o.id ? 'border-(--a) bg-(--a)/15 text-white font-medium' : 'border-zinc-800 bg-[#08080c] text-zinc-400'}`}
+                >
+                  {o.l}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="pt-2 border-t border-zinc-800/70 flex items-center justify-between gap-3">
+            <div>
+              <div className="text-xs font-medium text-white">Не усыплять вкладки со звуком и видео</div>
+              <div className="text-[11px] text-zinc-400">Защита фоновой музыки, YouTube, стримов и звонков</div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const next = !skipMedia;
+                setSkipMedia(next);
+                localStorage.setItem('enzli.sleep_skip_media', next ? '1' : '0');
+                const wl = sleepWl.split(/[,\n]+/).map(s => s.trim()).filter(Boolean);
+                invoke('set_memory_saver', { minutes: sleepM, whitelist: wl, skipMedia: next }).catch(() => {});
+                window.dispatchEvent(new Event('enzli-ui-change'));
+              }}
+              className={`h-7 px-3 rounded text-xs font-medium cursor-pointer ${skipMedia ? 'bg-(--a) text-black' : 'bg-zinc-800 text-zinc-300'}`}
+            >
+              {skipMedia ? 'Вкл' : 'Выкл'}
+            </button>
+          </div>
+          {sleepM > 0 && (
+            <div className="space-y-1.5 pt-1">
+              <div className="text-[11px] text-zinc-400">Никогда не усыплять эти сайты (через запятую):</div>
+              <input
+                value={sleepWl}
+                onChange={e => {
+                  const v = e.target.value;
+                  setSleepWl(v);
+                  localStorage.setItem('enzli.sleep_whitelist', v);
+                  const wl = v.split(/[,\n]+/).map(s => s.trim()).filter(Boolean);
+                  invoke('set_memory_saver', { minutes: sleepM, whitelist: wl, skipMedia }).catch(() => {});
+                  window.dispatchEvent(new Event('enzli-ui-change'));
+                }}
+                placeholder="youtube.com, music.yandex.ru, discord.com"
+                className="w-full h-8 px-2.5 rounded bg-[#08080c] border border-zinc-800 focus:border-(--a) text-xs text-zinc-200 outline-none"
+              />
+            </div>
+          )}
           <div className="pt-3 border-t border-zinc-800/80 flex items-center justify-between">
             <div><div className="text-xs font-medium text-white">Защита от случайного закрытия сессии</div><div className="text-[11px] text-zinc-400">Спрашивать подтверждение, если открыто много вкладок</div></div>
             <button type="button" onClick={() => { const n = !confClose; setConfClose(n); localStorage.setItem('enzli.confirm_close', n ? '1' : '0'); }} className={`h-7 px-3 rounded text-xs font-medium cursor-pointer ${confClose ? 'bg-(--a) text-black' : 'bg-zinc-800 text-zinc-300'}`}>{confClose ? 'Вкл' : 'Выкл'}</button>

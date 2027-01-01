@@ -296,7 +296,7 @@ pub fn spawn_auto_updater(app: tauri::AppHandle) {
         if ok {
             let st = app.state::<AdblockState>();
             st.reload_engine();
-            *st.updated_at.lock().unwrap() = "?????? ???".into();
+            *st.updated_at.lock().unwrap() = "Только что".into();
         }
         let _ = app.emit("shield-update-progress", serde_json::json!({ "stage": "done" }));
     });
@@ -313,7 +313,7 @@ pub async fn shield_update_uassets(app: tauri::AppHandle) -> Result<usize, Strin
     let st = app.state::<AdblockState>();
     st.reload_engine();
     let cnt = *st.rules_count.lock().unwrap();
-    *st.updated_at.lock().unwrap() = "?????? ???".into();
+    *st.updated_at.lock().unwrap() = "Только что".into();
     let _ = app.emit("shield-update-progress", serde_json::json!({ "stage": "done" }));
     Ok(cnt)
 }

@@ -7,6 +7,7 @@ mod layout;
 mod backdrop;
 mod view;
 mod tabdrag;
+mod extensions;
 static POPUP_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static ZAP: Mutex<()> = Mutex::new(());
 use std::sync::atomic::Ordering::SeqCst;
@@ -115,7 +116,10 @@ struct AppState {
     active_tab: Mutex<Option<String>>,
     split_tab: Mutex<Option<String>>,
     tab_last_used: Mutex<std::collections::HashMap<String, std::time::Instant>>,
+    tab_target_url: Mutex<std::collections::HashMap<String, String>>,
     mem_saver_secs: Mutex<u64>,
+    mem_saver_whitelist: Mutex<Vec<String>>,
+    mem_saver_skip_media: Mutex<bool>,
     plugins: Mutex<Vec<String>>,
     wv_gen: Mutex<u32>,
     hidden: Mutex<bool>,
@@ -287,24 +291,93 @@ fn trim_browser_working_set() {
     }
 }
 
+fn set_wv_low_memory(wv: &tauri::Webview, low: bool) {
+    #[cfg(windows)]
+    {
+        let _ = wv.with_webview(move |platform| unsafe {
+            use webview2_com::Microsoft::Web::WebView2::Win32::{
+                ICoreWebView2_19,
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+            };
+            use windows::core::Interface;
+            if let Ok(c19) = platform.controller().CoreWebView2().and_then(|c| c.cast::<ICoreWebView2_19>()) {
+                let lvl = if low {
+                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+                } else {
+                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+                };
+                let _ = c19.SetMemoryUsageTargetLevel(lvl);
+            }
+        });
+    }
+}
+
+pub(crate) fn native_resume_webview(wv: &tauri::Webview) {
+    set_wv_low_memory(wv, false);
+    #[cfg(windows)]
+    {
+        let _ = wv.with_webview(|platform| unsafe {
+            use windows::Win32::Foundation::HWND;
+            use windows::Win32::Graphics::Gdi::{RedrawWindow, RDW_INVALIDATE, RDW_UPDATENOW, RDW_ALLCHILDREN};
+            let ctrl = platform.controller();
+            let _ = ctrl.SetIsVisible(true);
+            let mut b = windows::Win32::Foundation::RECT::default();
+            if ctrl.Bounds(&mut b).is_ok() {
+                let _ = ctrl.SetBounds(b);
+            }
+            let _ = ctrl.NotifyParentWindowPositionChanged();
+            let mut hwnd = HWND::default();
+            if ctrl.ParentWindow(&mut hwnd).is_ok() && !hwnd.is_invalid() {
+                let _ = RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+            }
+        });
+    }
+}
+
+fn suspend_and_capture_tab(app: &tauri::AppHandle, label: &str) {
+    if let Some(st) = app.try_state::<AppState>() {
+        st.tab_last_used.lock().unwrap().remove(label);
+    }
+    if let Some(wv) = app.get_webview(label) {
+        set_wv_low_memory(&wv, true);
+    }
+    trim_browser_working_set();
+    let _ = app.emit("tab-suspended", serde_json::json!({ "label": label }));
+}
+
 #[tauri::command]
 fn suspend_tab_webview(app: tauri::AppHandle, label: String) -> Result<(), String> {
     if label.starts_with("tab-") {
-        if let Some(wv) = app.get_webview(&label) {
-            let _ = wv.close();
-            trim_browser_working_set();
-        }
+        suspend_and_capture_tab(&app, &label);
     }
     Ok(())
 }
 
 #[tauri::command]
 fn suspend_all_webviews(app: tauri::AppHandle) -> Result<(), String> {
+    let st = app.state::<AppState>();
+    let act = st.active_tab.lock().unwrap().clone();
+    let sp = st.split_tab.lock().unwrap().clone();
+    let wl = st.mem_saver_whitelist.lock().unwrap().clone();
+    let skip_media = *st.mem_saver_skip_media.lock().unwrap();
     let labels: Vec<String> = app
         .webviews().keys().filter(|k| k.starts_with("tab-")).cloned().collect();
     for l in labels {
+        if act.as_deref() == Some(l.as_str()) || sp.as_deref() == Some(l.as_str()) {
+            continue;
+        }
         if let Some(wv) = app.get_webview(&l) {
-            let _ = wv.close();
+            if skip_media && is_wv_playing_audio(&wv) {
+                continue;
+            }
+            if !wl.is_empty() {
+                let in_wl = wv.url().ok().and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+                    .map(|host| wl.iter().any(|w| host == *w || host.ends_with(&format!(".{w}"))))
+                    .unwrap_or(false);
+                if in_wl { continue; }
+            }
+            suspend_and_capture_tab(&app, &l);
         }
     }
     trim_browser_working_set();
@@ -393,22 +466,6 @@ fn set_rust_plugins(state: tauri::State<'_, AppState>, ids: Vec<String>) {
     *state.plugins.lock().unwrap() = ids;
 }
 
-#[tauri::command]
-fn pick_chrome_extension_folder() -> Result<Option<ExtensionInfo>, String> {
-    let Some(dir) = rfd::FileDialog::new().pick_folder() else { return Ok(None); };
-    let manifest = dir.join("manifest.json");
-    let raw = std::fs::read_to_string(&manifest)
-        .map_err(|_| "В выбранной папке нет manifest.json".to_string())?;
-    let val: serde_json::Value = serde_json::from_str(&raw)
-        .map_err(|_| "Некорректный manifest.json".to_string())?;
-    let name = val.get("name").and_then(|v| v.as_str()).unwrap_or("Extension").to_string();
-    let version = val.get("version").and_then(|v| v.as_str()).unwrap_or("1.0").to_string();
-    let description = val.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    Ok(Some(ExtensionInfo {
-        id: dir.to_string_lossy().to_string(),
-        name, version, kind: "chrome".into(), enabled: true, description,
-    }))
-}
 
 #[tauri::command]
 async fn check_external_ip(state: tauri::State<'_, AppState>) -> Result<serde_json::Value, String> {
@@ -682,7 +739,16 @@ fn ensure_tab_wv(
     label: &str,
     target: &str,
 ) {
-    if app.get_webview(label).is_some() { return; }
+    let mut final_target = target.to_string();
+    if state.cfg.lock().unwrap().https_only {
+        if let Some(rest) = final_target.strip_prefix("http://") {
+            final_target = format!("https://{rest}");
+        }
+    }
+    state.tab_target_url.lock().unwrap().insert(label.to_string(), final_target.clone());
+    if app.get_webview(label).is_some() {
+        return;
+    }
     let Some(win) = app.get_window(win_id) else { return; };
     let cfg = state.cfg.lock().unwrap().clone();
     let mut final_target = if cfg.strip_url_trackers { strip_tracking_params(target) } else { target.to_string() };
@@ -991,7 +1057,12 @@ fn ensure_tab_wv(
     let dir = std::env::temp_dir().join("enzli_wv_custom").join(net_bucket);
     let _ = std::fs::create_dir_all(&dir);
     builder = builder.data_directory(dir).browser_extensions_enabled(true);
-    args.push("--force-gpu-mem-available-mb=128".into());
+    args.push("--force-gpu-mem-available-mb=512".into());
+    args.push("--ignore-gpu-blocklist".into());
+    args.push("--enable-gpu-rasterization".into());
+    args.push("--enable-zero-copy".into());
+    args.push("--enable-features=PlatformHEVCDecoderSupport,MediaFoundationClearPlayback".into());
+    args.push("--autoplay-policy=no-user-gesture-required".into());
     let final_args = args.join(" ");
     builder = builder.additional_browser_args(&final_args);
     let mut init_js = String::from(
@@ -1016,7 +1087,7 @@ fn ensure_tab_wv(
         "(()=>{let lastU=location.href;const rep=()=>{if(location.href!==lastU){lastU=location.href;const t=document.title;document.title='__ENZLI_URL__:'+lastU;setTimeout(()=>{if(document.title.startsWith('__ENZLI_URL__:'))document.title=t;},0);}};const ps=history.pushState;history.pushState=function(){const r=ps.apply(this,arguments);rep();return r;};const rs=history.replaceState;history.replaceState=function(){const r=rs.apply(this,arguments);rep();return r;};window.addEventListener('popstate',rep);window.addEventListener('hashchange',rep);})();"
     );
     init_js.push_str(
-        "(()=>{let vOn=false;const chk=()=>{const playing=!document.hidden&&[...document.querySelectorAll('video')].some(v=>!v.paused&&!v.ended&&v.readyState>2);if(playing!==vOn){vOn=playing;const t=document.title;document.title='__ENZLI_VID__:'+(playing?'1':'0');setTimeout(()=>{if(document.title.startsWith('__ENZLI_VID__:'))document.title=t;},0);}};document.addEventListener('play',chk,true);document.addEventListener('playing',chk,true);document.addEventListener('pause',chk,true);document.addEventListener('ended',chk,true);document.addEventListener('visibilitychange',chk);setInterval(chk,2500);})();"
+        "(()=>{let vOn=false;const chk=()=>{const playing=!document.hidden&&[...document.querySelectorAll('video')].some(v=>!v.paused&&!v.ended&&v.readyState>2);if(playing!==vOn){vOn=playing;const t=document.title;document.title='__ENZLI_VID__:'+(playing?'1':'0');setTimeout(()=>{if(document.title.startsWith('__ENZLI_VID__:'))document.title=t;},0);}};document.addEventListener('play',chk,true);document.addEventListener('playing',chk,true);document.addEventListener('pause',chk,true);document.addEventListener('ended',chk,true);document.addEventListener('visibilitychange',chk);setInterval(chk,2500);const preOrigins=new Set();const prep=()=>{document.querySelectorAll('iframe').forEach(f=>{if(!f.hasAttribute('allowfullscreen'))f.setAttribute('allowfullscreen','true');const al=f.getAttribute('allow')||'';if(!al.includes('fullscreen'))f.setAttribute('allow',(al?al+'; ':'')+'fullscreen; autoplay; encrypted-media; picture-in-picture');try{const s=f.src;if(s&&s.startsWith('http')){const o=new URL(s).origin;if(o!==location.origin&&!preOrigins.has(o)){preOrigins.add(o);['dns-prefetch','preconnect'].forEach(rel=>{const l=document.createElement('link');l.rel=rel;l.href=o;l.crossOrigin='anonymous';(document.head||document.documentElement).appendChild(l);});}}}catch{}});document.querySelectorAll('video').forEach(v=>{if(v.preload==='none'||!v.preload)v.preload='auto';});};if(document.documentElement){new MutationObserver(prep).observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['src']});}window.addEventListener('DOMContentLoaded',prep,{once:true});const ep=Element.prototype;if(!ep.webkitRequestFullscreen&&ep.requestFullscreen)ep.webkitRequestFullscreen=ep.requestFullscreen;if(!ep.mozRequestFullScreen&&ep.requestFullscreen)ep.mozRequestFullScreen=ep.requestFullscreen;})();"
     );
     let ghost_js = app.state::<ghost::GhostState>().build_init_script();
     if !ghost_js.is_empty() { init_js.push_str(&ghost_js); }
@@ -1091,13 +1162,13 @@ fn ensure_tab_wv(
                             None,
                         );
                     }
-                    if let Some(ua_str) = ghost::browser_user_agent(&cfg.browser_mask) {
+                    if cfg.browser_mask.trim() != "chrome" { if let Some(ua_str) = ghost::browser_user_agent(&cfg.browser_mask) {
                         use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings2;
                         use windows::core::{Interface, HSTRING};
                         if let Ok(s2) = core.Settings().and_then(|s| s.cast::<ICoreWebView2Settings2>()) {
                             let _ = s2.SetUserAgent(&HSTRING::from(ua_str));
                         }
-                    }
+                    } }
                     let shield_on = app_tr.state::<AppState>().plugins.lock().unwrap().iter().any(|x| x == "rust-adblock");
                     let mask_m = app_tr.state::<AppState>().cfg.lock().unwrap().browser_mask.clone();
                     if shield_on || mask_m.trim() != "enzli" {
@@ -1111,17 +1182,33 @@ fn ensure_tab_wv(
                         let rh = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
                             let Some(args) = args else { return Ok(()); };
                             let Ok(req) = args.Request() else { return Ok(()); };
+                            let mut is_google_abuse = false;
+                            let mut u_pw = windows::core::PWSTR::null();
+                            if req.Uri(&mut u_pw).is_ok() && !u_pw.is_null() {
+                                if let Ok(us) = u_pw.to_string() {
+                                    let low_u = us.to_ascii_lowercase();
+                                    let path_part = low_u.split('?').next().unwrap_or("");
+                                    if path_part.ends_with(".ts") || path_part.ends_with(".m4s") || path_part.ends_with(".mp4") || path_part.ends_with(".webm") || path_part.ends_with(".aac") {
+                                        windows::Win32::System::Com::CoTaskMemFree(Some(u_pw.0 as *const _));
+                                        return Ok(());
+                                    }
+                                    is_google_abuse = us.contains("google_abuse=") || us.contains("https://google.com");
+                                }
+                                windows::Win32::System::Com::CoTaskMemFree(Some(u_pw.0 as *const _));
+                            }
                             let cm = app_req.state::<AppState>().cfg.lock().unwrap().browser_mask.clone();
-                            if let Some(ch_ua) = ghost::browser_sec_ch_ua(&cm) {
-                                if let Ok(hdrs) = req.Headers() {
-                                    if ch_ua.is_empty() {
-                                        let _ = hdrs.RemoveHeader(&HSTRING::from("Sec-CH-UA"));
-                                        let _ = hdrs.RemoveHeader(&HSTRING::from("Sec-CH-UA-Mobile"));
-                                        let _ = hdrs.RemoveHeader(&HSTRING::from("Sec-CH-UA-Platform"));
-                                    } else {
-                                        let _ = hdrs.SetHeader(&HSTRING::from("Sec-CH-UA"), &HSTRING::from(ch_ua));
-                                        let _ = hdrs.SetHeader(&HSTRING::from("Sec-CH-UA-Mobile"), &HSTRING::from("?0"));
-                                        let _ = hdrs.SetHeader(&HSTRING::from("Sec-CH-UA-Platform"), &HSTRING::from("\"Windows\""));
+                            if !is_google_abuse && cm != "chrome" {
+                                if let Some(ch_ua) = ghost::browser_sec_ch_ua(&cm) {
+                                    if let Ok(hdrs) = req.Headers() {
+                                        if ch_ua.is_empty() {
+                                            let _ = hdrs.RemoveHeader(&HSTRING::from("Sec-CH-UA"));
+                                            let _ = hdrs.RemoveHeader(&HSTRING::from("Sec-CH-UA-Mobile"));
+                                            let _ = hdrs.RemoveHeader(&HSTRING::from("Sec-CH-UA-Platform"));
+                                        } else {
+                                            let _ = hdrs.SetHeader(&HSTRING::from("Sec-CH-UA"), &HSTRING::from(ch_ua));
+                                            let _ = hdrs.SetHeader(&HSTRING::from("Sec-CH-UA-Mobile"), &HSTRING::from("?0"));
+                                            let _ = hdrs.SetHeader(&HSTRING::from("Sec-CH-UA-Platform"), &HSTRING::from("\"Windows\""));
+                                        }
                                     }
                                 }
                             }
@@ -1619,7 +1706,7 @@ async fn zapret_install() -> Result<Vec<String>, String> {
              $u = $r.BaseResponse.ResponseUri.AbsoluteUri; \
              if (-not $u) {{ $u = $r.BaseResponse.RequestMessage.RequestUri.AbsoluteUri }}; \
              $tag = ($u -split '/')[-1].Trim(); \
-             if (-not $tag -or $tag -eq 'latest') {{ throw '?? ??????? ???????? ?????? ??????' }}; \
+             if (-not $tag -or $tag -eq 'latest') {{ throw 'Не удалось получить версию релиза' }}; \
              $arc = Join-Path '{}' \"zapret-$tag.rar\"; \
              $dlUrl = '{}/' + $tag + '/zapret-discord-youtube-' + $tag + '.rar'; \
              try {{ Invoke-WebRequest -Uri $dlUrl -OutFile $arc -UseBasicParsing -TimeoutSec 90 -ErrorAction Stop }} catch {{ \
@@ -1666,12 +1753,23 @@ async fn zapret_install() -> Result<Vec<String>, String> {
     .map_err(|e| e.to_string())?
 }
 
+static ACTIVE_ZAPRET_PRESET: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
 #[tauri::command]
-async fn zapret_start(app: tauri::AppHandle, preset: String) -> Result<(), String> {
+async fn zapret_start(app: tauri::AppHandle, preset: String, force: Option<bool>) -> Result<(), String> {
     let app_c = app.clone();
+    let pr_clean = preset.trim().to_string();
+    let do_force = force.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
-        if is_winws_running() { return Ok(()); }
-        zapret_spawn_preset(&app_c.state::<AppState>(), &preset)
+        let same_preset = *ACTIVE_ZAPRET_PRESET.lock().unwrap() == pr_clean;
+        if !do_force && is_winws_running() && same_preset {
+            return Ok(());
+        }
+        let res = zapret_spawn_preset(&app_c.state::<AppState>(), &pr_clean);
+        if res.is_ok() {
+            *ACTIVE_ZAPRET_PRESET.lock().unwrap() = pr_clean;
+        }
+        res
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -1680,6 +1778,7 @@ async fn zapret_start(app: tauri::AppHandle, preset: String) -> Result<(), Strin
 }
 
 fn zapret_stop_inner(state: &AppState) {
+    *ACTIVE_ZAPRET_PRESET.lock().unwrap() = String::new();
     *state.zapret_pid.lock().unwrap() = None;
     #[cfg(windows)]
     {
@@ -1723,7 +1822,7 @@ fn zapret_get_custom_domains() -> String {
 
 #[tauri::command]
 async fn zapret_save_custom_domains(app: tauri::AppHandle, domains: String, preset: String) -> Result<(), String> {
-    let root = find_zapret_root().ok_or_else(|| "Zapret ?? ??????????".to_string())?;
+    let root = find_zapret_root().ok_or_else(|| "Zapret не установлен".to_string())?;
     let lists_dir = root.join("lists");
     let target = if lists_dir.exists() { lists_dir.join("list-general-user.txt") } else { root.join("list-general-user.txt") };
     let clean = domains
@@ -1833,6 +1932,7 @@ fn spawn_zapret_watchdog(app: tauri::AppHandle) {
 fn zapret_spawn_preset(state: &AppState, preset: &str) -> Result<(), String> {
     let _g = ZAP.lock().unwrap();
     zapret_stop_inner(state);
+    std::thread::sleep(std::time::Duration::from_millis(150));
     let root = find_zapret_root().ok_or_else(|| "Сначала установите Zapret".to_string())?;
     let bat_path = root.join(preset.trim());
     if !bat_path.exists() {
@@ -1858,7 +1958,7 @@ fn zapret_spawn_preset(state: &AppState, preset: &str) -> Result<(), String> {
                         let browser_only = ZAPRET_EXCLUDE_RU.load(std::sync::atomic::Ordering::SeqCst);
                         let mut final_exe = exe_part.to_string();
                         if browser_only {
-                            // ? ?????? "?????? ???????" ??????? ???????? ???????/????????? UDP-??????, ???????? ?????? ???-?????? (TCP 80,443)
+                            // Browser-only mode: bypass web traffic (TCP 80,443)
                             final_exe = final_exe
                                 .replace("--wf-udp=443,50000-50100", "")
                                 .replace("--wf-udp=443,19294-19344,50000-50100", "")
@@ -1873,19 +1973,13 @@ fn zapret_spawn_preset(state: &AppState, preset: &str) -> Result<(), String> {
             .join("\r\n");
         let silent_path = root.join(".enzli_silent.bat");
         std::fs::write(&silent_path, silent_bat_content).map_err(|e| e.to_string())?;
-        let ps = format!(
-            "$p = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c','\"{}\"' -WorkingDirectory '{}' -WindowStyle Hidden -PassThru; $p.Id",
-            silent_path.to_string_lossy(),
-            root.to_string_lossy()
-        );
-        let out = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
+        let child = std::process::Command::new("cmd.exe")
+            .args(["/c", &silent_path.to_string_lossy()])
+            .current_dir(&root)
             .creation_flags(0x08000000)
-            .output()
+            .spawn()
             .map_err(|e| e.to_string())?;
-        let pid_str = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        let pid = pid_str.parse::<u32>().unwrap_or(1);
-        *state.zapret_pid.lock().unwrap() = Some(pid);
+        *state.zapret_pid.lock().unwrap() = Some(child.id());
     }
     Ok(())
 }
@@ -2303,8 +2397,57 @@ fn raise_webview_top(wv: &tauri::Webview) {
 fn raise_webview_top(_wv: &tauri::Webview) {}
 
 #[tauri::command]
-fn set_memory_saver(state: tauri::State<'_, AppState>, minutes: u64) {
+fn set_memory_saver(state: tauri::State<'_, AppState>, minutes: u64, whitelist: Option<Vec<String>>, skip_media: Option<bool>) {
     *state.mem_saver_secs.lock().unwrap() = minutes * 60;
+    if let Some(sm) = skip_media {
+        *state.mem_saver_skip_media.lock().unwrap() = sm;
+    }
+    if let Some(wl) = whitelist {
+        let clean: Vec<String> = wl.into_iter()
+            .map(|s| s.trim().trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+        *state.mem_saver_whitelist.lock().unwrap() = clean;
+    }
+}
+
+fn is_wv_playing_audio(wv: &tauri::Webview) -> bool {
+    if let Ok(u) = wv.url() {
+        let path_low = u.path().to_ascii_lowercase();
+        if path_low.starts_with("/shorts/") || path_low.starts_with("/watch") || path_low.starts_with("/live") {
+            return true;
+        }
+        if let Some(h) = u.host_str() {
+            let host = h.to_ascii_lowercase();
+            const MEDIA_HOSTS: &[&str] = &[
+                "youtube.com", "youtu.be", "https://youtube.com",
+                "music.yandex.ru", "https://spotify.com", "spotify.com",
+                "soundcloud.com", "twitch.tv", "kick.com"
+            ];
+            if MEDIA_HOSTS.iter().any(|m| host == *m || host.ends_with(&format!(".{m}"))) {
+                return true;
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _ = wv.with_webview(move |platform| unsafe {
+            use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_8;
+            use windows::core::{Interface, BOOL};
+            let mut res = false;
+            if let Ok(c8) = platform.controller().CoreWebView2().and_then(|c| c.cast::<ICoreWebView2_8>()) {
+                let mut playing = BOOL(0);
+                if c8.IsDocumentPlayingAudio(&mut playing).is_ok() && playing.as_bool() {
+                    res = true;
+                }
+            }
+            let _ = tx.send(res);
+        });
+        return rx.recv_timeout(std::time::Duration::from_millis(50)).unwrap_or(false);
+    }
+    #[cfg(not(windows))]
+    false
 }
 
 #[tauri::command]
@@ -2433,7 +2576,10 @@ pub fn run() {
             active_tab: Mutex::new(None),
             split_tab: Mutex::new(None),
             tab_last_used: Mutex::new(Default::default()),
-            mem_saver_secs: Mutex::new(600),
+            tab_target_url: Mutex::new(Default::default()),
+            mem_saver_secs: Mutex::new(0),
+            mem_saver_whitelist: Mutex::new(Vec::new()),
+            mem_saver_skip_media: Mutex::new(true),
             plugins: Mutex::new(vec!["rust-adblock".into()]),
             wv_gen: Mutex::new(0),
             hidden: Mutex::new(false), downloads: Mutex::new(Vec::new()), zapret_pid: Mutex::new(None), cancel_downloads: Mutex::new(Default::default()), pending_confirm: Mutex::new(Default::default()),
@@ -2524,21 +2670,39 @@ pub fn run() {
                 if limit == 0 { continue; }
                 let act = st.active_tab.lock().unwrap().clone();
                 let sp = st.split_tab.lock().unwrap().clone();
+                let wl = st.mem_saver_whitelist.lock().unwrap().clone();
+                let skip_media = *st.mem_saver_skip_media.lock().unwrap();
                 let mut to_sleep = Vec::new();
+                let mut touch_alive = Vec::new();
                 {
                     let mut map = st.tab_last_used.lock().unwrap();
                     let now = std::time::Instant::now();
+                    if let Some(ref a) = act { if map.contains_key(a) { map.insert(a.clone(), now); } }
+                    if let Some(ref s) = sp { if map.contains_key(s) { map.insert(s.clone(), now); } }
                     for (lbl, t) in map.iter() {
                         if act.as_deref() != Some(lbl.as_str()) && sp.as_deref() != Some(lbl.as_str()) {
-                            if now.duration_since(*t).as_secs() >= limit { to_sleep.push(lbl.clone()); }
+                            if now.duration_since(*t).as_secs() >= limit {
+                                let mut is_protected = false;
+                                if let Some(wv) = app_ms.get_webview(lbl) {
+                                    if skip_media && is_wv_playing_audio(&wv) {
+                                        is_protected = true;
+                                        touch_alive.push(lbl.clone());
+                                    } else if !wl.is_empty() {
+                                        is_protected = wv.url().ok().and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+                                            .map(|host| wl.iter().any(|w| host == *w || host.ends_with(&format!(".{w}"))))
+                                            .unwrap_or(false);
+                                    }
+                                }
+                                if !is_protected { to_sleep.push(lbl.clone()); }
+                            }
                         }
                     }
+                    for l in &touch_alive { map.insert(l.clone(), now); }
                     for l in &to_sleep { map.remove(l); }
                 }
-                for lbl in to_sleep {
-                    if let Some(wv) = app_ms.get_webview(&lbl) {
-                        let _ = wv.close();
-                        let _ = app_ms.emit("tab-suspended", serde_json::json!({ "label": lbl }));
+                if !to_sleep.is_empty() {
+                    for lbl in to_sleep {
+                        suspend_and_capture_tab(&app_ms, &lbl);
                     }
                 }
             });
@@ -2589,7 +2753,7 @@ pub fn run() {
             suspend_tab_webview, suspend_all_webviews,
             pick_background_file, save_settings_file, load_settings_file, export_settings_backup, import_settings_backup, backdrop::render_theme_backdrop, vault::vault_get_overview, vault::vault_set_pin, vault::vault_unlock, vault::vault_lock, vault::vault_save_account, vault::vault_delete_account, vault::vault_autofill_tab, vault::vault_wipe_domain_session, vault::vault_report_detected_session, vault::vault_scan_active_sessions, vault::cloud_generate_totp_secret, vault::cloud_bind_totp, vault::cloud_unlock_totp, vault::cloud_export_bundle, vault::cloud_import_bundle, pick_download_folder,
             get_rust_plugins, set_rust_plugins, burner::burner_status, burner::burner_generate, burner::burner_inbox, burner::burner_autofill_tab, burner::open_burner_popup, sync_ext_popup_theme, adblock::shield_stats, adblock::shield_toggle, adblock::shield_update_uassets, adblock::shield_get_whitelist, adblock::shield_toggle_whitelist, osint::osint_scan_url, ghost::ghost_status, ghost::ghost_toggle, ghost::ghost_rotate, ghost::ghost_set_geo,
-            pick_chrome_extension_folder, check_proxy, check_external_ip, vless::vless_status, vless::vless_install, vless::vless_check_update, vless::vless_start, vless::vless_stop, vless::ping_tcp, vless::fetch_sub,
+            extensions::pick_chrome_extension_folder, check_proxy, check_external_ip, vless::vless_status, vless::vless_install, vless::vless_check_update, vless::vless_start, vless::vless_stop, vless::ping_tcp, vless::fetch_sub,
             wipe_domain_cookies, clear_browser_data, get_site_icon,
             set_privacy_config, set_webview_hidden, open_path_in_explorer, get_downloads, clear_downloads_list, remove_download_item, install_cws_extension, get_extension_popup, open_extension_popup, close_extension_popup, open_tab_devtools, zapret_status, zapret_install, zapret_check_update, zapret_auto_select, zapret_set_exclude, zapret_get_exclude, zapret_test_watchdog, zapret_get_custom_domains, zapret_save_custom_domains, zapret_start, zapret_stop, confirm_download, cancel_download,
             layout::set_layout, layout::navigate_tab_webview, layout::split_drag, layout::overlay, detach_tab_to_window, drag_win, win_control, find_in_tab, set_memory_saver,

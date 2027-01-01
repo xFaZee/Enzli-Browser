@@ -46,7 +46,7 @@ export default function InternalPages({ url, onOpen }: { url: string; onOpen: (u
   const [bgAccentCol, setBgAccentCol] = useState(() => localStorage.getItem('enzli.bg_accent') || '');
   const [menuQuery, setMenuQuery] = useState('');
   useEffect(() => {
-    const onCh = () => { const nextSec = localStorage.getItem('enzli.settings_sec'); if (nextSec) { localStorage.removeItem('enzli.settings_sec'); setSec(nextSec); } setMenuCfg(loadSettingsMenuCfg()); setWpCfg(loadWallpaperCfg()); setAccentCol(localStorage.getItem('enzli.accent') || '#7c3aed'); setBgAccentCol(localStorage.getItem('enzli.bg_accent') || ''); };
+    const onCh = () => { const nextSec = localStorage.getItem('enzli.settings_sec'); if (nextSec && nextSec !== sec) setSec(nextSec); setMenuCfg(loadSettingsMenuCfg()); setWpCfg(loadWallpaperCfg()); setAccentCol(localStorage.getItem('enzli.accent') || '#7c3aed'); setBgAccentCol(localStorage.getItem('enzli.bg_accent') || ''); };
     window.addEventListener('enzli-ui-change', onCh);
     return () => window.removeEventListener('enzli-ui-change', onCh);
   }, []);
@@ -131,7 +131,7 @@ export default function InternalPages({ url, onOpen }: { url: string; onOpen: (u
                   <button
                     type="button"
                     title={isMini ? m.label : undefined}
-                    onClick={() => { setSec(m.id); if (!m.id.startsWith('enzli://')) localStorage.setItem('enzli.settings_sec', m.id); }}
+                    onClick={() => { setSec(m.id); localStorage.setItem('enzli.settings_sec', m.id); }}
                     className={`${isTabs ? '' : 'w-full'} flex items-center ${isMini ? 'justify-center px-2 py-2.5' : `gap-2.5 ${padCls}`} rounded-lg text-xs cursor-pointer transition ${getBtnCls(act)}`}
                   >
                     {(menuCfg.showIcons || isMini) && <Icon className={`w-3.5 h-3.5 shrink-0 ${act && menuCfg.activeStyle === 'solid' ? 'text-black' : 'text-(--a)'}`} />}
