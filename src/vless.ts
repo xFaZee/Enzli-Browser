@@ -533,3 +533,47 @@ export function setCachedVlessSubs(list: SavedSubscription[]) {
   _subsCache = { raw, list };
   localStorage.setItem('enzli.vless_subs', raw);
 }
+
+
+export function formatSubUserinfo(raw?: string): string {
+  if (!raw || !raw.trim()) return '';
+  const map: Record<string, number> = {};
+  for (const part of raw.split(';')) {
+    const [k, v] = part.split('=').map(s => (s || '').trim().toLowerCase());
+    if (k && v && !Number.isNaN(Number(v))) map[k] = Number(v);
+  }
+  const bits: string[] = [];
+  if (typeof map.total === 'number' && map.total > 0) {
+    const used = (map.upload || 0) + (map.download || 0);
+    const left = Math.max(0, map.total - used);
+    const gb = (n: number) => (n / 1073741824).toFixed(n >= 10737418240 ? 1 : 2);
+    bits.push(`Осталось ${gb(left)} / ${gb(map.total)} ГБ`);
+  }
+  if (typeof map.expire === 'number' && map.expire > 0) {
+    const d = new Date(map.expire * 1000);
+    if (!Number.isNaN(d.getTime())) {
+      bits.push(`до ${d.toLocaleDateString('ru-RU')}`);
+    }
+  }
+  return bits.join(' · ');
+}
+
+export async function pingNodesBatch(
+  list: VlessNode[],
+  pingFn: (host: string, port: number) => Promise<number>,
+  onProgress?: (updated: VlessNode[]) => void
+): Promise<VlessNode[]> {
+  const copy = list.map(n => ({ ...n }));
+  const batchSize = 8;
+  for (let i = 0; i < copy.length; i += batchSize) {
+    const slice = copy.slice(i, i + batchSize);
+    await Promise.all(
+      slice.map(async (item, idx) => {
+        const ms = await pingFn(item.host, item.port).catch(() => -1);
+        copy[i + idx] = { ...item, ping: ms };
+      })
+    );
+    if (onProgress) onProgress([...copy]);
+  }
+  return copy;
+}

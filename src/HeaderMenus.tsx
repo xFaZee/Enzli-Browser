@@ -8,9 +8,9 @@ import {
 } from 'lucide-react';
 import {
   BOOKMARKS_URL, DOWNLOADS_URL, EXTENSIONS_URL, SETTINGS_URL,
-  NEWTAB, Favicon, Tab, loadJson, saveJson
+  NEWTAB, Favicon, Tab, loadJson, renderFolderGlyph, saveJson
 } from './shared';
-import { SavedSubscription, VlessNode, buildBypassString, buildXrayConfig, sourceOf } from './vless';
+import { SavedSubscription, VlessNode, buildBypassString, buildXrayConfig, formatSubUserinfo, pingNodesBatch, setCachedVlessNodes, sourceOf } from './vless';
 import { flushSettingsNow } from './settingsStore';
 
 const fmtB = (b: number) => {
@@ -437,21 +437,183 @@ export function ExtensionsPanelPopup({ activeUrl = '', onCloseAll, onOpenUrl, on
     </div>
   );
 }
-export function TabsPanelPopup({ tabs, activeId, onCloseAll, onAddTab, onSelectTab, onCloseTab }: any) {
+export function TabsPanelPopup({ tabs, folders = [], activeId, onCloseAll, onAddTab, onSelectTab, onCloseTab }: any) {
+  const [localTabs, setLocalTabs] = useState<Tab[]>(() => (Array.isArray(tabs) ? tabs : []));
+  const [localFolders, setLocalFolders] = useState<any[]>(() => (Array.isArray(folders) ? folders : []));
+  const [openFolders, setOpenFolders] = useState<Record<string, boolean>>(() => {
+    const init: Record<string, boolean> = {};
+    (Array.isArray(folders) ? folders : []).forEach((f: any) => { init[f.id] = true; });
+    return init;
+  });
+  const [dragTabId, setDragTabId] = useState<string | null>(null);
+  const [dragPos, setDragPos] = useState<{ x: number; y: number; title: string } | null>(null);
+  const [overTarget, setOverTarget] = useState<string | null>(null);
+
+  useEffect(() => {
+    setLocalTabs(Array.isArray(tabs) ? tabs : []);
+  }, [tabs]);
+
+  useEffect(() => {
+    setLocalFolders(Array.isArray(folders) ? folders : []);
+    setOpenFolders(prev => {
+      const next = { ...prev };
+      (Array.isArray(folders) ? folders : []).forEach((f: any) => {
+        if (next[f.id] === undefined) next[f.id] = true;
+      });
+      return next;
+    });
+  }, [folders]);
+
+  const moveTabToFolder = (tabId: string, folderId: string) => {
+    setLocalTabs(prev => prev.map(t => (t.id === tabId ? { ...t, folderId: folderId || undefined } : t)));
+    emit('popup-action', { act: 'folder_act', val: { op: 'assign', tabId, folderId, keepOpen: true } }).catch(() => {});
+  };
+
+  const startDragTab = (e: React.PointerEvent, tab: Tab) => {
+    if (e.button !== 0 || (e.target as HTMLElement).closest('button')) return;
+    const sx = e.clientX, sy = e.clientY;
+    let dragging = false;
+    let curOver: string | null = null;
+    const onMove = (ev: PointerEvent) => {
+      if (!(ev.buttons & 1)) { stop(); return; }
+      if (!dragging && Math.hypot(ev.clientX - sx, ev.clientY - sy) > 6) {
+        dragging = true;
+        setDragTabId(tab.id);
+      }
+      if (dragging) {
+        setDragPos({ x: ev.clientX, y: ev.clientY, title: tab.title || 'Новая вкладка' });
+        const els = Array.from(document.querySelectorAll<HTMLElement>('[data-drop-folder]'));
+        const hit = els.find(el => {
+          const r = el.getBoundingClientRect();
+          return ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom;
+        });
+        curOver = hit?.dataset.dropFolder ?? null;
+        setOverTarget(curOver);
+      }
+    };
+    const stop = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', stop);
+      window.removeEventListener('pointercancel', stop);
+      if (dragging) {
+        if (curOver !== null) {
+          moveTabToFolder(tab.id, curOver === '__none__' ? '' : curOver);
+        }
+        setDragTabId(null);
+        setDragPos(null);
+        setOverTarget(null);
+      } else {
+        onSelectTab(tab.id);
+        onCloseAll();
+      }
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', stop);
+    window.addEventListener('pointercancel', stop);
+  };
+
+  const validFolderIds = new Set(localFolders.map((f: any) => f.id));
+  const looseTabs = localTabs.filter(t => !t.folderId || !validFolderIds.has(t.folderId));
+
+  const renderTabRow = (t: Tab, indent = false) => (
+    <div
+      key={t.id}
+      data-drop-folder={t.folderId && t.id !== dragTabId ? t.folderId : undefined}
+      onPointerDown={e => startDragTab(e, t)}
+      className={`flex items-center justify-between gap-2 ${indent ? 'pl-6 pr-3' : 'px-3'} py-1.5 text-xs cursor-pointer select-none transition ${dragTabId === t.id ? 'opacity-45' : ''} ${t.id === activeId ? 'bg-(--a)/15 text-white' : 'text-zinc-300 hover:bg-zinc-800/80'}`}
+    >
+      <div className="flex items-center gap-2 min-w-0 flex-1">
+        <Favicon url={t.url} className="w-3.5 h-3.5 shrink-0" />
+        <span className="truncate">{t.title || 'Новая вкладка'}</span>
+      </div>
+      <button
+        type="button"
+        onMouseDown={e => { e.preventDefault(); e.stopPropagation(); }}
+        onClick={e => {
+          e.stopPropagation();
+          setLocalTabs(prev => prev.filter(x => x.id !== t.id));
+          onCloseTab(t.id);
+        }}
+        className="text-zinc-500 hover:text-red-400 p-0.5 cursor-pointer"
+      >
+        <X className="w-3 h-3" />
+      </button>
+    </div>
+  );
+
   return (
-    <div className="enzli-pop-in w-full h-full rounded-xl bg-[#0d0d13] border border-(--a)/45 shadow-[0_14px_38px_rgba(0,0,0,0.75),0_0_22px_color-mix(in_srgb,var(--a)_20%,transparent)] overflow-hidden flex flex-col">
+    <div className="enzli-pop-in w-full h-full rounded-xl bg-[#0d0d13] border border-(--a)/45 shadow-[0_14px_38px_rgba(0,0,0,0.75),0_0_22px_color-mix(in_srgb,var(--a)_20%,transparent)] overflow-hidden flex flex-col relative">
       <div className="px-3 py-2 border-b border-zinc-800/80 flex items-center justify-between shrink-0">
-        <span className="text-[11px] font-medium text-zinc-300">Вкладки ({tabs.length})</span>
+        <span className="text-[11px] font-medium text-zinc-300">
+          Вкладки ({localTabs.length}){localFolders.length > 0 ? ` · Папок: ${localFolders.length}` : ''}
+        </span>
         <button type="button" onClick={() => { onCloseAll(); onAddTab(NEWTAB); }} className="text-[10px] px-2 py-0.5 rounded bg-(--a) text-black font-medium cursor-pointer">+ Новая</button>
       </div>
-      <div className="flex-1 overflow-y-auto divide-y divide-zinc-800/60">
-        {tabs.map((t: Tab) => (
-          <div key={t.id} onClick={() => { onSelectTab(t.id); onCloseAll(); }} className={`flex items-center justify-between gap-2 px-3 py-2 text-xs cursor-pointer ${t.id === activeId ? 'bg-(--a)/15 text-white' : 'text-zinc-300 hover:bg-zinc-800/80'}`}>
-            <div className="flex items-center gap-2 min-w-0 flex-1"><Favicon url={t.url} className="w-3.5 h-3.5 shrink-0" /><span className="truncate">{t.title || 'Новая вкладка'}</span></div>
-            <button type="button" onClick={e => { e.stopPropagation(); onCloseTab(t.id); }} className="text-zinc-500 hover:text-red-400 p-0.5"><X className="w-3 h-3" /></button>
-          </div>
-        ))}
+
+      <div className="flex-1 overflow-y-auto flex flex-col divide-y divide-zinc-800/60">
+        {localFolders.map((fld: any) => {
+          const fTabs = localTabs.filter(t => t.folderId === fld.id);
+          const isOpen = openFolders[fld.id] !== false;
+          const isOver = overTarget === fld.id;
+          return (
+            <div
+              key={fld.id}
+              style={{ borderLeftWidth: '3px', borderLeftColor: fld.color }}
+              className="bg-[#0b0b11] shrink-0"
+            >
+              <div
+                data-drop-folder={fld.id}
+                onClick={() => setOpenFolders(p => ({ ...p, [fld.id]: !isOpen }))}
+                className={`px-2.5 py-1.5 flex items-center justify-between gap-2 cursor-pointer transition-colors ${isOver ? 'bg-(--a)/25 ring-1 ring-inset ring-white/70' : 'hover:bg-zinc-800/70'}`}
+              >
+                <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                  {isOpen ? <ChevronDown className="w-3.5 h-3.5 text-zinc-400 shrink-0" /> : <ChevronRight className="w-3.5 h-3.5 text-zinc-400 shrink-0" />}
+                  {renderFolderGlyph(fld.icon, fld.color, fTabs)}
+                  <span className="text-[11px] font-semibold text-zinc-100 truncate">{fld.name}</span>
+                  <span className="text-[10px] font-mono text-zinc-400 shrink-0">({fTabs.length})</span>
+                </div>
+                <button
+                  type="button"
+                  title="Новая вкладка в папке"
+                  onClick={e => {
+                    e.stopPropagation();
+                    emit('popup-action', { act: 'folder_act', val: { op: 'add_in_folder', folderId: fld.id, keepOpen: true } }).catch(() => {});
+                  }}
+                  className="px-1.5 py-0.5 rounded bg-zinc-800/90 hover:bg-(--a) hover:text-black text-[10px] text-zinc-300 cursor-pointer shrink-0"
+                >
+                  +
+                </button>
+              </div>
+              {isOpen && (
+                <div className="divide-y divide-zinc-800/40 bg-[#0d0d14]/70">
+                  {fTabs.map(t => renderTabRow(t, true))}
+                </div>
+              )}
+            </div>
+          );
+        })}
+
+        <div
+          data-drop-folder="__none__"
+          className={`flex-1 min-h-[72px] divide-y divide-zinc-800/60 transition-colors ${overTarget === '__none__' ? 'bg-(--a)/15 ring-1 ring-inset ring-(--a)/60' : ''}`}
+        >
+          {localFolders.length > 0 && (
+            <div className="px-3 py-1.5 text-[10px] uppercase tracking-wider text-zinc-500 bg-[#09090e]">
+              {dragTabId ? 'Отпустите здесь, чтобы убрать из папки' : `Без папки (${looseTabs.length})`}
+            </div>
+          )}
+          {looseTabs.map(t => renderTabRow(t, false))}
+        </div>
       </div>
+
+      {dragPos && (
+        <div
+          style={{ left: dragPos.x + 10, top: dragPos.y + 10, zIndex: 99 }}
+          className="fixed pointer-events-none px-2 py-1 rounded-md bg-[#161622] border border-(--a) text-[10.5px] text-white shadow-xl max-w-[180px] truncate"
+        >
+          {dragPos.title}
+        </div>
+      )}
     </div>
   );
 }
@@ -465,20 +627,28 @@ export function VpnPanelPopup({ onCloseAll, onOpenUrl, onSyncMain }: { onCloseAl
   });
   const [activeId, setActiveId] = useState(() => localStorage.getItem('enzli.vless_active_id') || '');
   const [running, setRunning] = useState(false);
+  const [svcTab, setSvcTab] = useState<'v2ray' | 'happ'>(() => (localStorage.getItem('enzli.proxy_service') === 'happ' ? 'happ' : 'v2ray'));
   const [subFilter, setSubFilter] = useState('all');
+  const [pinging, setPinging] = useState(false);
   const [q, setQ] = useState('');
   const [busy, setBusy] = useState(false);
+  const [connectingId, setConnectingId] = useState('');
   const [errMsg, setErrMsg] = useState('');
+  const lockPickRef = React.useRef<{ id: string; until: number }>({ id: '', until: 0 });
 
   const reload = () => {
     try { setNodes(JSON.parse(localStorage.getItem('enzli.vless_nodes') || '[]')); } catch {}
     try { setSubs(JSON.parse(localStorage.getItem('enzli.vless_subs') || '[]')); } catch {}
-    setActiveId(localStorage.getItem('enzli.vless_active_id') || '');
+    if (Date.now() > lockPickRef.current.until) {
+      setActiveId(localStorage.getItem('enzli.vless_active_id') || '');
+    }
     invoke<any>('vless_status').then(s => {
       if (!s) return;
       const on = Boolean(s.running);
-      setRunning(on);
-      if (!on && localStorage.getItem('enzli.proxy_service') !== 'socks') {
+      if (Date.now() > lockPickRef.current.until || on) {
+        setRunning(on);
+      }
+      if (!on && Date.now() > lockPickRef.current.until && localStorage.getItem('enzli.proxy_service') !== 'socks') {
         localStorage.setItem('enzli.proxy_on', '0');
       }
     }).catch(() => {});
@@ -494,7 +664,10 @@ export function VpnPanelPopup({ onCloseAll, onOpenUrl, onSyncMain }: { onCloseAl
   const connectNode = async (node: VlessNode) => {
     if (busy) return;
     setBusy(true);
+    setConnectingId(node.id);
     setErrMsg('');
+    lockPickRef.current = { id: node.id, until: Date.now() + 1800 };
+    setActiveId(node.id);
     try {
       const appMode = (localStorage.getItem('enzli.vpn_app_mode') as any) || 'all';
       const apps = (() => { try { return JSON.parse(localStorage.getItem('enzli.vpn_apps') || '[]'); } catch { return []; } })();
@@ -513,6 +686,7 @@ export function VpnPanelPopup({ onCloseAll, onOpenUrl, onSyncMain }: { onCloseAl
       localStorage.setItem('enzli.proxy_on', '1');
       localStorage.setItem('enzli.proxy_service', svc);
       localStorage.setItem('enzli.proxy_tab', svc);
+      lockPickRef.current = { id: node.id, until: Date.now() + 1800 };
       setActiveId(node.id);
       setRunning(true);
       if (localStorage.getItem('enzli.vpn_system_wide') === '1') {
@@ -522,8 +696,10 @@ export function VpnPanelPopup({ onCloseAll, onOpenUrl, onSyncMain }: { onCloseAl
       emit('vpn-state-changed').catch(() => {});
       onSyncMain();
     } catch (e: any) {
+      lockPickRef.current = { id: '', until: 0 };
       setErrMsg(String(e));
     }
+    setConnectingId('');
     setBusy(false);
   };
 
@@ -541,7 +717,51 @@ export function VpnPanelPopup({ onCloseAll, onOpenUrl, onSyncMain }: { onCloseAl
     setBusy(false);
   };
 
-  const filtered = nodes
+  const runPopupPing = async (autoConnectBest = false) => {
+    if (busy || pinging) return;
+    const scope = nodes.filter(n => sourceOf(n) === svcTab && (subFilter === 'all' ? true : n.subId === subFilter));
+    if (!scope.length) {
+      setErrMsg('Нет серверов для проверки пинга');
+      return;
+    }
+    setPinging(true);
+    setErrMsg('');
+    try {
+      const pinged = await pingNodesBatch(
+        scope,
+        (host, port) => invoke<number>('ping_tcp', { host, port }),
+        (partial) => {
+          const map = new Map(partial.map(x => [x.id, x]));
+          setNodes(prev => prev.map(n => map.get(n.id) || n));
+        }
+      );
+      const map = new Map(pinged.map(x => [x.id, x]));
+      const mergedAll = nodes.map(n => map.get(n.id) || n);
+      setNodes(mergedAll);
+      setCachedVlessNodes(mergedAll);
+      await flushSettingsNow();
+      if (autoConnectBest) {
+        const alive = pinged.filter(n => typeof n.ping === 'number' && n.ping > 0).sort((a, b) => (a.ping || 9999) - (b.ping || 9999));
+        if (!alive.length) {
+          setErrMsg('Ни один сервер не ответил на TCP-пинг');
+        } else {
+          setPinging(false);
+          await connectNode(alive[0]);
+          return;
+        }
+      }
+    } catch (e: any) {
+      setErrMsg(String(e));
+    }
+    setPinging(false);
+  };
+
+  const svcNodes = nodes.filter(n => sourceOf(n) === svcTab);
+  const svcSubs = subs.filter(s => sourceOf(s) === svcTab);
+  const selectedSubObj = subFilter !== 'all' ? svcSubs.find(s => s.id === subFilter) : (svcSubs.length === 1 ? svcSubs[0] : undefined);
+  const subUsageText = formatSubUserinfo(selectedSubObj?.userinfo);
+
+  const filtered = svcNodes
     .filter(n => (subFilter === 'all' ? true : n.subId === subFilter))
     .filter(n => !q.trim() || n.name.toLowerCase().includes(q.trim().toLowerCase()) || n.host.toLowerCase().includes(q.trim().toLowerCase()))
     .slice(0, 45);
@@ -578,10 +798,10 @@ export function VpnPanelPopup({ onCloseAll, onOpenUrl, onSyncMain }: { onCloseAl
       </div>
 
       {errMsg && <div className="px-3 py-1.5 bg-red-500/15 border-b border-red-500/30 text-[10.5px] text-red-300 truncate">{errMsg}</div>}
-      {curNode && (
+      {running && curNode && (
         <div className="px-3 py-1.5 bg-(--a)/12 border-b border-(--a)/30 flex items-center justify-between gap-2 shrink-0">
           <div className="min-w-0">
-            <div className="text-[9.5px] uppercase tracking-wider text-(--a) font-semibold">{running ? '● Активный сервер' : '○ Выбранный сервер'}</div>
+            <div className="text-[9.5px] uppercase tracking-wider text-(--a) font-semibold">● Активный сервер</div>
             <div className="text-[11px] font-medium text-white truncate">{curNode.name}</div>
           </div>
           <div className="flex items-center gap-1 shrink-0"><span className="px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-[9px] text-zinc-300">{sourceOf(curNode) === 'happ' ? 'Happ' : 'v2rayN'}</span><span className="text-[9.5px] font-mono text-zinc-400 uppercase">{curNode.proto}</span></div>
@@ -589,23 +809,64 @@ export function VpnPanelPopup({ onCloseAll, onOpenUrl, onSyncMain }: { onCloseAl
       )}
 
       <div className="p-2 border-b border-zinc-800/70 space-y-1.5 shrink-0">
-        {subs.length > 0 && (
+        <div className="flex items-center justify-between gap-1.5">
+          <div className="grid grid-cols-2 gap-1 flex-1 bg-[#08080c] p-0.5 rounded-lg border border-zinc-800/80">
+            {[
+              { id: 'v2ray', l: `v2rayN (${nodes.filter(n => sourceOf(n) === 'v2ray').length})` },
+              { id: 'happ', l: `Happ (${nodes.filter(n => sourceOf(n) === 'happ').length})` },
+            ].map(t => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => { setSvcTab(t.id as any); setSubFilter('all'); }}
+                className={`h-5.5 rounded text-[10px] cursor-pointer transition ${svcTab === t.id ? 'bg-(--a) text-black font-semibold' : 'text-zinc-400 hover:text-zinc-200'}`}
+              >
+                {t.l}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            disabled={busy || pinging || svcNodes.length === 0}
+            onClick={() => runPopupPing(true)}
+            title="Пропинговать серверы и подключиться к самому быстрому"
+            className="h-6 px-2 rounded bg-emerald-500/15 border border-emerald-500/35 hover:bg-emerald-500/25 text-[10px] text-emerald-300 font-medium cursor-pointer disabled:opacity-40 shrink-0"
+          >
+            {pinging ? 'Пинг...' : '⚡ Автовыбор'}
+          </button>
+          <button
+            type="button"
+            disabled={busy || pinging || svcNodes.length === 0}
+            onClick={() => runPopupPing(false)}
+            title="Обновить TCP-пинг серверов"
+            className="h-6 px-2 rounded bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-[10px] text-zinc-300 cursor-pointer disabled:opacity-40 shrink-0"
+          >
+            Пинг
+          </button>
+        </div>
+        {subUsageText && (
+          <div className="px-2 py-1 rounded bg-[#08080c] border border-zinc-800/80 text-[10px] text-zinc-300 flex items-center justify-between gap-2">
+            <span className="truncate">{selectedSubObj?.name || 'Подписка'}</span>
+            <span className="text-(--a) font-medium shrink-0">{subUsageText}</span>
+          </div>
+        )}
+        {svcSubs.length > 0 && (
           <div className="flex flex-wrap gap-1">
             <button
               type="button"
               onClick={() => setSubFilter('all')}
               className={`h-5 px-2 rounded text-[10px] cursor-pointer ${subFilter === 'all' ? 'bg-(--a) text-black font-semibold' : 'bg-zinc-900 text-zinc-400 hover:text-zinc-200'}`}
             >
-              Все ({nodes.length})
+              Все ({svcNodes.length})
             </button>
-            {subs.map(s => (
+            {svcSubs.map(s => (
               <button
                 key={s.id}
                 type="button"
                 onClick={() => setSubFilter(s.id)}
                 className={`h-5 px-2 rounded text-[10px] max-w-[120px] truncate cursor-pointer ${subFilter === s.id ? 'bg-(--a) text-black font-semibold' : 'bg-zinc-900 text-zinc-300 hover:text-white'}`}
               >
-                {s.name}{sourceOf(s) === 'happ' ? ' · Happ' : ''}
+                {s.name}
               </button>
             ))}
           </div>
@@ -640,8 +901,8 @@ export function VpnPanelPopup({ onCloseAll, onOpenUrl, onSyncMain }: { onCloseAl
               {typeof n.ping === 'number' && n.ping > 0 && (
                 <span className="text-[9.5px] font-mono text-emerald-400 shrink-0">{n.ping}ms</span>
               )}
-              <span className={`px-2 py-0.5 rounded text-[10px] font-semibold shrink-0 ${isAct ? 'bg-emerald-400 text-black' : isSel ? 'bg-(--a)/30 border border-(--a) text-white' : 'bg-(--a) text-black'}`}>
-                {isAct ? 'Вкл' : isSel ? 'Выбрано' : 'Выбрать'}
+              <span className={`px-2 py-0.5 rounded text-[10px] font-semibold shrink-0 ${connectingId === n.id ? 'bg-amber-400 text-black' : isAct ? 'bg-emerald-400 text-black' : isSel ? 'bg-(--a)/25 border border-(--a) text-white' : 'bg-(--a) text-black'}`}>
+                {connectingId === n.id ? '...' : isAct ? 'Вкл' : isSel ? 'Вкл' : 'Выбрать'}
               </span>
             </button>
           );

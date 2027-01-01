@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { Activity, Globe2, Play, RefreshCw, Search, Trash2, PowerOff } from 'lucide-react';
-import { SavedSubscription, VlessNode, getCachedVlessNodes, getCachedVlessSubs, setCachedVlessNodes, setCachedVlessSubs, sourceOf } from './vless';
+import { SavedSubscription, VlessNode, getCachedVlessNodes, getCachedVlessSubs, pingNodesBatch, setCachedVlessNodes, setCachedVlessSubs, sourceOf } from './vless';
 import { flushSettingsNow } from './settingsStore';
 
 const COUNTRY_RULES: Array<{ code: string; label: string; re: RegExp }> = [

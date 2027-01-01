@@ -1,5 +1,5 @@
 import { VlessServersSideCard } from './VlessServersSideCard';
-import { Moon, HardDrive, Rocket, Zap, ExternalLink, Sparkles, Fingerprint, ShieldCheck, UserCheck, Server, Shield, Lock, Activity, LayoutGrid, ChevronDown, ChevronRight } from 'lucide-react';
+import { Moon, HardDrive, Rocket, Zap, ExternalLink, Sparkles, Fingerprint, ShieldCheck, UserCheck, Server, Shield, Lock, Activity, LayoutGrid, ChevronDown, ChevronRight, PowerOff, Eye, EyeOff, RotateCcw } from 'lucide-react';
 import { exportProfileBackup, importProfileBackup } from './settingsStore';
 import React, { useEffect, useState } from 'react';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
@@ -180,6 +180,9 @@ export function SettingsPanel({ sec, onOpen }: { sec: string; onOpen?: (u: strin
     border: '#27272a', text: '#f4f4f5', radius: '10px', glass: true, font: '', bgPreset: 'obsidian'
   });
   const [msg, setMsg] = useState('');
+  const [backupPwd, setBackupPwd] = useState('');
+  const [showBackupPwd, setShowBackupPwd] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
   const [, setTick] = useState(0);
   const [savedSig, setSavedSig] = useState(() => localStorage.getItem('enzli.theme_sig') || appearanceSig());
   const [curSig, setCurSig] = useState(appearanceSig);
@@ -308,13 +311,18 @@ export function SettingsPanel({ sec, onOpen }: { sec: string; onOpen?: (u: strin
     return (
       <AboutUpdateCard
         onOpenUrl={onOpen}
-        onExportBackup={async () => {
-          const ok = await exportProfileBackup().catch(() => false);
-          if (ok) setMsg('Резервная копия настроек сохранена');
+        onExportBackup={async (pwd = '') => {
+          const ok = await exportProfileBackup(pwd);
+          if (ok) setMsg(pwd.trim() ? 'Зашифрованный бэкап .enzli сохранён' : 'Резервная копия .enzli сохранена');
+          return ok;
         }}
-        onImportBackup={async () => {
-          const ok = await importProfileBackup().catch(() => false);
-          if (ok) setMsg('Настройки восстановлены из резервной копии');
+        onImportBackup={async (pwd = '') => {
+          const ok = await importProfileBackup(pwd);
+          if (ok) {
+            setMsg('Настройки восстановлены из .enzli!');
+            setTimeout(() => window.location.reload(), 350);
+          }
+          return ok;
         }}
       />
     );
@@ -469,39 +477,92 @@ export function SettingsPanel({ sec, onOpen }: { sec: string; onOpen?: (u: strin
           )}
           {msg && <div className="text-[11px] text-(--a)">{msg}</div>}
         </div>
-        <div className="p-4 rounded-lg bg-[#0c0c12] border border-zinc-800 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5"><div className="w-7 h-7 rounded-lg bg-(--a)/15 border border-(--a)/40 flex items-center justify-center shrink-0"><HardDrive className="w-3.5 h-3.5 text-(--a)" /></div><div>
-            <div className="text-xs font-semibold text-white">Резервная копия и перенос настроек</div>
-            <div className="text-[11px] text-zinc-400 mt-0.5">Все параметры автоматически дублируются в settings.json на диске</div>
-          </div></div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={async () => {
-                const ok = await exportProfileBackup().catch(() => false);
-                if (ok) setMsg('Профиль настроек экспортирован в файл');
-              }}
-              className="h-7 px-3 rounded border border-zinc-700 hover:border-(--a) text-xs text-zinc-200 cursor-pointer"
-            >
-              Экспорт профиля
-            </button>
-            <button
-              type="button"
-              onClick={async () => {
-                try {
-                  const ok = await importProfileBackup();
-                  if (ok) {
-                    setMsg('Настройки успешно импортированы!');
-                    setTimeout(() => window.location.reload(), 350);
+        <div className="p-4 rounded-lg bg-[#0c0c12] border border-zinc-800 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="w-7 h-7 rounded-lg bg-(--a)/15 border border-(--a)/40 flex items-center justify-center shrink-0">
+                <HardDrive className="w-3.5 h-3.5 text-(--a)" />
+              </div>
+              <div>
+                <div className="text-xs font-semibold text-white">Резервная копия (.enzli) и сброс настроек</div>
+                <div className="text-[11px] text-zinc-400 mt-0.5">Перенос подписок VPN/Happ, папок вкладок, закладок, тем и правил Shield/Zapret</div>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <input
+                  type={showBackupPwd ? 'text' : 'password'}
+                  value={backupPwd}
+                  onChange={e => setBackupPwd(e.target.value)}
+                  placeholder="Пароль (необязательно)"
+                  className="h-7 w-40 pl-2.5 pr-7 rounded bg-[#08080c] border border-zinc-800 focus:border-(--a) text-xs text-zinc-100 outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowBackupPwd(v => !v)}
+                  title={showBackupPwd ? 'Скрыть пароль' : 'Показать пароль'}
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200 cursor-pointer"
+                >
+                  {showBackupPwd ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const ok = await exportProfileBackup(backupPwd);
+                    if (ok) setMsg(backupPwd.trim() ? 'Зашифрованный бэкап .enzli сохранён' : 'Резервная копия .enzli сохранена');
+                  } catch (e: any) {
+                    setMsg('Ошибка экспорта: ' + String(e?.message || e));
                   }
-                } catch (e: any) {
-                  setMsg('Ошибка импорта: ' + String(e?.message || e));
-                }
-              }}
-              className="h-7 px-3 rounded bg-(--a) text-black font-medium text-xs cursor-pointer"
-            >
-              Импорт профиля
-            </button>
+                }}
+                className="h-7 px-3 rounded border border-zinc-700 hover:border-(--a) text-xs text-zinc-200 cursor-pointer"
+              >
+                Экспорт .enzli
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const ok = await importProfileBackup(backupPwd);
+                    if (ok) {
+                      setMsg('Настройки успешно восстановлены из .enzli!');
+                      setTimeout(() => window.location.reload(), 350);
+                    }
+                  } catch (e: any) {
+                    setMsg(String(e?.message || e));
+                  }
+                }}
+                className="h-7 px-3 rounded bg-(--a) text-black font-medium text-xs cursor-pointer"
+              >
+                Импорт .enzli
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!confirmReset) {
+                    setConfirmReset(true);
+                    setTimeout(() => setConfirmReset(false), 4000);
+                    return;
+                  }
+                  setConfirmReset(false);
+                  const keys: string[] = [];
+                  for (let i = 0; i < localStorage.length; i++) {
+                    const k = localStorage.key(i);
+                    if (k && k.startsWith('enzli.')) keys.push(k);
+                  }
+                  keys.forEach(k => localStorage.removeItem(k));
+                  await invoke('save_settings_file', { json: '{}' }).catch(() => {});
+                  await invoke('set_ui_zoom', { zoom: 1 }).catch(() => {});
+                  setMsg('Все настройки сброшены до заводских...');
+                  setTimeout(() => window.location.reload(), 350);
+                }}
+                className={`h-7 px-3 rounded border text-xs flex items-center gap-1.5 cursor-pointer transition ${confirmReset ? 'bg-red-500 border-red-400 text-white font-semibold' : 'bg-red-500/15 hover:bg-red-500/25 border-red-500/40 text-red-300'}`}
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>{confirmReset ? 'Подтвердить сброс?' : 'Сбросить настройки'}</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>

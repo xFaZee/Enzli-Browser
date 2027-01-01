@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { getVersion } from '@tauri-apps/api/app';
 import { invoke } from '@tauri-apps/api/core';
-import { Check, CheckCircle2, Compass, Copy, Cpu, Download, ExternalLink, FileText, Ghost, Globe, Layers, RefreshCw, Shield, Upload, Wifi } from 'lucide-react';
+import { Check, CheckCircle2, Compass, Copy, Cpu, Download, ExternalLink, Eye, EyeOff, FileText, Ghost, Globe, Layers, RefreshCw, RotateCcw, Shield, Upload, Wifi, Lock } from 'lucide-react';
 import { checkAppUpdate, installAppUpdate, subscribeUpdate, UpdateState } from './updater';
 import { EnzliShieldLogo } from './shared';
 
@@ -11,8 +11,8 @@ export function AboutUpdateCard({
   onImportBackup,
 }: {
   onOpenUrl?: (u: string) => void;
-  onExportBackup?: () => void;
-  onImportBackup?: () => void;
+  onExportBackup?: (password?: string) => Promise<boolean> | void;
+  onImportBackup?: (password?: string) => Promise<boolean> | void;
 }) {
   const [curVer, setCurVer] = useState('0.1.2');
   const [autoCheck, setAutoCheck] = useState(() => localStorage.getItem('enzli.auto_update') !== '0');
@@ -22,6 +22,10 @@ export function AboutUpdateCard({
   const [isDefault, setIsDefault] = useState(false);
   const [defHint, setDefHint] = useState(false);
   const [ghRel, setGhRel] = useState<{ tag: string; body: string; date: string } | null>(null);
+  const [backupPwd, setBackupPwd] = useState('');
+  const [showPwd, setShowPwd] = useState(false);
+  const [backupNote, setBackupNote] = useState('');
+  const [confirmReset, setConfirmReset] = useState(false);
 
   const loadDiag = () => {
     Promise.all([
@@ -223,23 +227,98 @@ export function AboutUpdateCard({
             )}
           </div>
 
-          <div className="pt-3 border-t border-zinc-800/80 flex flex-wrap items-center justify-between gap-3">
+          <div className="pt-3 border-t border-zinc-800/80 space-y-2.5">
             <div>
-              <div className="text-xs font-medium text-white">Резервная копия и перенос настроек</div>
-              <div className="text-[11px] text-zinc-400">Все параметры автоматически дублируются в settings.json на диске</div>
+              <div className="text-xs font-medium text-white">Резервная копия (.enzli) и сброс настроек</div>
+              <div className="text-[11px] text-zinc-400">Экспорт подписок VPN/Happ, папок вкладок, закладок, тем и правил Shield/Zapret</div>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative flex-1 min-w-[190px]">
+                <Lock className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type={showPwd ? 'text' : 'password'}
+                  value={backupPwd}
+                  onChange={e => setBackupPwd(e.target.value)}
+                  placeholder="Пароль (необязательно)"
+                  className="h-8 w-full pl-8 pr-7 rounded-lg bg-[#08080c] border border-zinc-800 focus:border-(--a) text-xs text-zinc-100 placeholder:text-zinc-500 outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPwd(v => !v)}
+                  title={showPwd ? 'Скрыть пароль' : 'Показать пароль'}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200 cursor-pointer"
+                >
+                  {showPwd ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                </button>
+              </div>
+
               {onExportBackup && (
-                <button type="button" onClick={onExportBackup} className="h-7 px-2.5 rounded border border-zinc-700 hover:border-(--a) bg-[#14141c] text-xs text-zinc-200 flex items-center gap-1 cursor-pointer">
-                  <Download className="w-3 h-3 text-(--a)" /> Экспорт JSON
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setBackupNote('');
+                    try {
+                      const ok = await onExportBackup(backupPwd);
+                      if (ok) setBackupNote(backupPwd.trim() ? 'Зашифрованный файл .enzli сохранён' : 'Резервная копия .enzli сохранена');
+                    } catch (e: any) {
+                      setBackupNote('Ошибка: ' + String(e?.message || e));
+                    }
+                  }}
+                  className="h-8 px-3 rounded-lg border border-zinc-700 hover:border-(--a) bg-[#14141c] text-xs text-zinc-200 flex items-center gap-1.5 cursor-pointer shrink-0"
+                >
+                  <Download className="w-3.5 h-3.5 text-(--a)" />
+                  <span>Экспорт</span>
                 </button>
               )}
+
               {onImportBackup && (
-                <button type="button" onClick={onImportBackup} className="h-7 px-2.5 rounded bg-(--a) text-black font-semibold text-xs flex items-center gap-1 cursor-pointer">
-                  <Upload className="w-3 h-3" /> Импорт JSON
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setBackupNote('');
+                    try {
+                      const ok = await onImportBackup(backupPwd);
+                      if (ok) setBackupNote('Настройки восстановлены из .enzli');
+                    } catch (e: any) {
+                      setBackupNote(String(e?.message || e));
+                    }
+                  }}
+                  className="h-8 px-3 rounded-lg bg-(--a) text-black font-semibold text-xs flex items-center gap-1.5 cursor-pointer hover:opacity-90 shrink-0"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Импорт</span>
                 </button>
               )}
+
+              <button
+                type="button"
+                title="Сбросить все настройки браузера до заводских"
+                onClick={async () => {
+                  if (!confirmReset) {
+                    setConfirmReset(true);
+                    setTimeout(() => setConfirmReset(false), 4000);
+                    return;
+                  }
+                  setConfirmReset(false);
+                  const keys: string[] = [];
+                  for (let i = 0; i < localStorage.length; i++) {
+                    const k = localStorage.key(i);
+                    if (k && k.startsWith('enzli.')) keys.push(k);
+                  }
+                  keys.forEach(k => localStorage.removeItem(k));
+                  await invoke('save_settings_file', { json: '{}' }).catch(() => {});
+                  await invoke('set_ui_zoom', { zoom: 1 }).catch(() => {});
+                  setBackupNote('Все настройки сброшены до заводских...');
+                  setTimeout(() => window.location.reload(), 350);
+                }}
+                className={`h-8 px-2.5 rounded-lg border text-xs flex items-center gap-1.5 cursor-pointer transition shrink-0 ${confirmReset ? 'bg-red-500 border-red-400 text-white font-semibold' : 'bg-red-500/15 hover:bg-red-500/25 border-red-500/40 text-red-300'}`}
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>{confirmReset ? 'Подтвердить?' : 'Сброс'}</span>
+              </button>
             </div>
+            {backupNote && <div className="text-[11px] text-(--a)">{backupNote}</div>}
           </div>
 
           <div className="pt-3 border-t border-zinc-800/80 flex flex-wrap items-center justify-between gap-3">

@@ -46,6 +46,7 @@ export function ProxyVlessCard({
   const [busy, setBusy] = useState(false);
   const [openBody, setOpenBody] = useState(() => localStorage.getItem('enzli.sec_vless_open') !== '0');
   const [systemWide, setSystemWide] = useState(() => localStorage.getItem('enzli.vpn_system_wide') === '1');
+  const [autoConnect, setAutoConnect] = useState(() => localStorage.getItem('enzli.vpn_auto_connect') === '1');
   const [appMode, setAppMode] = useState<'all' | 'include' | 'exclude'>(() => (localStorage.getItem('enzli.vpn_app_mode') as any) || 'all');
   const [tunnelApps, setTunnelApps] = useState<string[]>(() => {
     try { return JSON.parse(localStorage.getItem('enzli.vpn_apps') || '[]'); } catch { return []; }

@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { syncActiveTheme } from './themes';
 
+const IS_MAIN_WIN = !new URLSearchParams(window.location.search).get('win') && !new URLSearchParams(window.location.search).get('view');
 const SKIP_KEYS = new Set(['enzli.open_edit', 'enzli.history']);
 
 export function collectAllEnzliSettings(): Record<string, string> {
@@ -15,7 +16,7 @@ export function collectAllEnzliSettings(): Record<string, string> {
 }
 
 // Свои у каждого окна: не синхронизируются через settings.json
-const LOCAL_KEYS = new Set(['enzli.session_tabs', 'enzli.session_idx', 'enzli.split_ratio']);
+const LOCAL_KEYS = new Set(['enzli.session_idx', 'enzli.split_ratio']);
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let installed = false;
@@ -38,6 +39,7 @@ async function syncOnce(): Promise<boolean> {
     const mine: string | undefined = local[k];
     const theirs: string | undefined = typeof disk[k] === 'string' ? disk[k] : undefined;
     if (!first && mine !== prev[k]) {
+      if (!IS_MAIN_WIN && (k === 'enzli.tab_folders' || k === 'enzli.session_tabs')) continue;
       if (mine === theirs) continue;
       if (mine === undefined) delete next[k];
       else next[k] = mine;
@@ -139,21 +141,90 @@ export function restoreSettingsFromDisk(): Promise<boolean> {
   return sync();
 }
 
-export async function exportProfileBackup(): Promise<boolean> {
-  const bundle = {
-    app: 'Enzli Browser',
-    version: 1,
-    exportedAt: new Date().toISOString(),
-    settings: collectAllEnzliSettings(),
-  };
-  return invoke<boolean>('export_settings_backup', { json: JSON.stringify(bundle, null, 2) });
+const toB64 = (buf: Uint8Array) => btoa(String.fromCharCode(...buf));
+const fromB64 = (b64: string) => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+
+async function deriveBackupKey(password: string, salt: Uint8Array): Promise<CryptoKey> {
+  const baseKey = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(password),
+    'PBKDF2',
+    false,
+    ['deriveKey']
+  );
+  return crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt: salt as BufferSource, iterations: 120000, hash: 'SHA-256' },
+    baseKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt']
+  );
 }
 
-export async function importProfileBackup(): Promise<boolean> {
+export async function exportProfileBackup(password = ''): Promise<boolean> {
+  const settings = collectAllEnzliSettings();
+  const pwd = password.trim();
+  const dateTag = new Date().toISOString().slice(0, 10);
+  const fileName = `enzli-backup-${dateTag}.enzli`;
+
+  if (!pwd) {
+    const bundle = {
+      app: 'Enzli Browser',
+      version: 2,
+      encrypted: false,
+      exportedAt: new Date().toISOString(),
+      settings,
+    };
+    return invoke<boolean>('export_settings_backup', { json: JSON.stringify(bundle, null, 2), fileName });
+  }
+
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await deriveBackupKey(pwd, salt);
+  const plainBytes = new TextEncoder().encode(JSON.stringify(settings));
+  const cipherBuf = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv as BufferSource }, key, plainBytes);
+  const bundle = {
+    app: 'Enzli Browser',
+    version: 2,
+    encrypted: true,
+    exportedAt: new Date().toISOString(),
+    salt: toB64(salt),
+    iv: toB64(iv),
+    cipher: toB64(new Uint8Array(cipherBuf)),
+  };
+  return invoke<boolean>('export_settings_backup', { json: JSON.stringify(bundle, null, 2), fileName });
+}
+
+export async function importProfileBackup(password = ''): Promise<boolean> {
   const raw = await invoke<string | null>('import_settings_backup');
   if (!raw) return false;
-  const parsed = JSON.parse(raw);
-  const map = parsed?.settings && typeof parsed.settings === 'object' ? parsed.settings : parsed;
+  let parsed: any;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error('Файл повреждён или имеет неверный формат');
+  }
+
+  let map: Record<string, any> | null = null;
+  if (parsed?.encrypted === true) {
+    const pwd = password.trim();
+    if (!pwd) {
+      throw new Error('Этот бэкап защищён паролем — введите пароль в поле слева и повторите импорт');
+    }
+    try {
+      const salt = fromB64(String(parsed.salt || ''));
+      const iv = fromB64(String(parsed.iv || ''));
+      const cipher = fromB64(String(parsed.cipher || ''));
+      const key = await deriveBackupKey(pwd, salt);
+      const decBuf = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: iv as BufferSource }, key, cipher);
+      map = JSON.parse(new TextDecoder().decode(decBuf));
+    } catch {
+      throw new Error('Неверный пароль или повреждённый зашифрованный бэкап');
+    }
+  } else {
+    map = parsed?.settings && typeof parsed.settings === 'object' ? parsed.settings : parsed;
+  }
+
   if (!map || typeof map !== 'object') throw new Error('Неверный формат файла бэкапа');
   for (const [k, v] of Object.entries(map)) {
     if (k.startsWith('enzli.') && typeof v === 'string') {
@@ -164,6 +235,6 @@ export async function importProfileBackup(): Promise<boolean> {
   const z = Number(localStorage.getItem('enzli.ui_zoom') || '1');
   invoke('set_ui_zoom', { zoom: z || 1 }).catch(() => {});
   window.dispatchEvent(new Event('enzli-ui-change'));
-  scheduleSettingsPersist();
+  await flushSettingsNow();
   return true;
 }

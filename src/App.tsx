@@ -1,6 +1,6 @@
 import { ErrorBoundary } from './ErrorBoundary';
-import { installSettingsPersistence, restoreSettingsFromDisk } from './settingsStore';
-import { buildXrayConfig } from './vless';
+import { flushSettingsNow, installSettingsPersistence, restoreSettingsFromDisk } from './settingsStore';
+import { buildXrayConfig, VlessNode, sourceOf } from './vless';
 import { syncActiveTheme } from './themes';
 import { checkAppUpdate, subscribeUpdate, UpdateState } from './updater';
 import { CommandPalette } from './CommandPalette';
@@ -10,13 +10,13 @@ import React, { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { emit, listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { Moon, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Copy, Home, Minus,
+import { Briefcase, ChevronDown, Code2, Film, Folder, FolderOpen, Gamepad2, GraduationCap, Heart, LayoutGrid, Moon, Music, ShoppingBag, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Copy, Home, Minus,
   Plus, RotateCw, Search, ArrowLeftRight, Columns2, Settings, Square, X } from 'lucide-react';
 import NewTabPage from './NewTabPage';
 import InternalPages, { pushHistory, updateHistoryTitle } from './InternalPages';
 import { BookmarksDropdown, BookmarksPanel, DownloadsPanel, ExtensionsPanelPopup, RightHeaderMenus, TabsPanelPopup, VpnPanelPopup } from './HeaderMenus';
 import {
-  NEWTAB, SETTINGS_URL, Favicon, ObsidianShard, Tab,
+  NEWTAB, SETTINGS_URL, FOLDER_COLORS, FOLDER_ICON_LIST, Favicon, ObsidianShard, Tab, TabFolder, renderFolderGlyph,
   formatDisplayUrl, isSearchInput, isWeb, loadJson, repairMojibake, saveJson, toUrl
 } from './shared';
 
@@ -85,12 +85,13 @@ function initSession(): { tabs: Tab[]; activeId: string; lazySleep: Record<strin
       }
     } catch {}
   }
-  if (localStorage.getItem('enzli.restore') !== '1') return { tabs: fb, activeId: fb[0].id, lazySleep: {} };
+  const hasSavedFolders = (() => { try { return JSON.parse(localStorage.getItem('enzli.tab_folders') || '[]').length > 0; } catch { return false; } })();
+  if (localStorage.getItem('enzli.restore') !== '1' && !hasSavedFolders) return { tabs: fb, activeId: fb[0].id, lazySleep: {} };
   try {
     const saved = JSON.parse(localStorage.getItem('enzli.session_tabs') || '[]');
     if (Array.isArray(saved) && saved.length > 0) {
       const restored: Tab[] = saved.map((t: any, i: number) => ({
-        id: `tab-${base}-${i + 1}`, title: repairMojibake(String(t.title || 'Новая вкладка')), url: repairMojibake(String(t.url || NEWTAB))
+        id: `tab-${base}-${i + 1}`, title: repairMojibake(String(t.title || 'Новая вкладка')), url: repairMojibake(String(t.url || NEWTAB)), folderId: typeof t.folderId === 'string' && t.folderId ? t.folderId : undefined
       }));
       const idx = Number(localStorage.getItem('enzli.session_idx') || '0');
       const actTab = restored[idx] || restored[0];
@@ -159,7 +160,9 @@ function NativeFindBar() {
 function NativeHeaderPopup() {
   const [st, setSt] = useState<any>({ mode: '' });
   const [vis, setVis] = useState(false);
+  const [iconMenuOpen, setIconMenuOpen] = useState(false);
   const mode = React.useRef('');
+  const isPeeking = React.useRef(false);
   const send = (act: string, val?: any) => {
     if (act === 'close') setVis(false);
     emit('popup-action', { act, val }).catch(() => {});
@@ -170,12 +173,14 @@ function NativeHeaderPopup() {
     syncActiveTheme(); 
     const un = listen<any>('overlay-header-popup', e => {
       mode.current = e.payload.mode;
+      isPeeking.current = e.payload.mode === 'tab_ctx' && e.payload.ctx?.kind === 'folder_peek';
       syncActiveTheme(); 
       setVis(false);
+      setIconMenuOpen(false);
       setSt({ ...e.payload, ts: Date.now() });
       requestAnimationFrame(() => requestAnimationFrame(() => setVis(true)));
     });
-    const onBlur = () => { if (mode.current !== 'hints') send('close'); };
+    const onBlur = () => { if (mode.current !== 'hints' && !isPeeking.current) send('close'); };
     window.addEventListener('blur', onBlur);
     return () => { un.then(f => f()); window.removeEventListener('blur', onBlur); };
   }, []);
@@ -185,7 +190,208 @@ function NativeHeaderPopup() {
   else if (st.mode === 'dl') body = <DownloadsPanel onCloseAll={close} onOpenUrl={u => send('open', u)} />;
   else if (st.mode === 'vpn') body = <ErrorBoundary name="VPN Попап" resetKeys={['enzli.vless_nodes', 'enzli.vless_subs']}><VpnPanelPopup onCloseAll={close} onOpenUrl={u => send('open', u)} onSyncMain={() => send('vpn_sync')} /></ErrorBoundary>;
   else if (st.mode === 'ext') body = <ExtensionsPanelPopup activeUrl={st.activeUrl || (st.tabs?.find((t: any) => t.id === st.activeId)?.url) || ''} onCloseAll={close} onOpenUrl={u => send('open', u)} onSetExtPopup={n => send('ext_popup', n)} />;
-  else if (st.mode === 'tabs') body = <TabsPanelPopup tabs={st.tabs || []} activeId={st.activeId || ''} onCloseAll={close} onAddTab={(u: string) => send('add_tab', u)} onSelectTab={(id: string) => send('select_tab', id)} onCloseTab={(id: string) => send('close_tab', id)} />;
+  else if (st.mode === 'tabs') body = <TabsPanelPopup tabs={st.tabs || []} folders={st.folders || []} activeId={st.activeId || ''} onCloseAll={close} onAddTab={(u: string) => send('add_tab', u)} onSelectTab={(id: string) => send('select_tab', id)} onCloseTab={(id: string) => send('close_tab', id)} />;
+  else if (st.mode === 'tab_ctx') {
+    const ctx = st.ctx || {};
+    const allTabs: Tab[] = st.tabs || [];
+    const allFolders: TabFolder[] = st.folders || [];
+    const targetTab = ctx.tabId ? allTabs.find(x => x.id === ctx.tabId) : undefined;
+    const targetFld = ctx.folderId ? allFolders.find(f => f.id === ctx.folderId) : undefined;
+    const fldTabs = targetFld ? allTabs.filter(x => x.folderId === targetFld.id) : [];
+
+    body = (
+      <div className="w-full max-h-full rounded-xl bg-[#0d0d14] border border-(--a)/45 shadow-[0_14px_38px_rgba(0,0,0,0.82)] overflow-y-auto py-1.5 px-1 text-xs text-zinc-200 space-y-0.5">
+        {ctx.kind === 'folder_peek' && targetFld && (
+          <>
+            <div className="px-2.5 py-1 flex items-center justify-between gap-2 border-b border-zinc-800/80 mb-1">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: targetFld.color }} />
+                <span className="font-semibold text-white truncate">{targetFld.name}</span>
+                <span className="text-[10px] text-zinc-400">({fldTabs.length})</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => send('folder_act', { op: 'toggle_collapse', folderId: targetFld.id })}
+                className="px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-[10px] text-zinc-200 cursor-pointer shrink-0"
+              >
+                В шапку
+              </button>
+            </div>
+            {fldTabs.map(ft => (
+              <div
+                key={ft.id}
+                onClick={() => send('folder_act', { op: 'select_tab', tabId: ft.id })}
+                className={`px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 cursor-pointer ${ft.id === st.activeId ? 'bg-(--a)/20 text-white' : 'hover:bg-zinc-800/80 text-zinc-300'}`}
+              >
+                <div className="flex items-center gap-2 min-w-0 flex-1">
+                  <Favicon url={ft.url} className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate text-[11px]">{ft.title || 'Новая вкладка'}</span>
+                </div>
+                <button
+                  type="button"
+                  onPointerDown={e => e.stopPropagation()}
+                  onClick={e => {
+                    e.stopPropagation();
+                    const nextTabs = (st.tabs || []).filter((x: any) => x.id !== ft.id);
+                    const leftInFld = nextTabs.filter((x: any) => x.folderId === targetFld.id);
+                    if (leftInFld.length === 0) {
+                      isPeeking.current = false;
+                      send('folder_act', { op: 'close_tab', tabId: ft.id, keepOpen: false });
+                    } else {
+                      setSt((prev: any) => ({ ...prev, tabs: nextTabs }));
+                      emit('popup-action', { act: 'folder_act', val: { op: 'close_tab', tabId: ft.id, keepOpen: true } }).catch(() => {});
+                    }
+                  }}
+                  className="p-0.5 rounded hover:bg-red-500/25 text-zinc-500 hover:text-red-300 cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            ))}
+            <button
+              type="button"
+              onClick={() => send('folder_act', { op: 'add_in_folder', folderId: targetFld.id })}
+              className="w-full mt-1 px-2.5 py-1.5 rounded-lg bg-(--a)/15 hover:bg-(--a)/25 text-(--a) font-medium flex items-center gap-1.5 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Новая вкладка в папке</span>
+            </button>
+          </>
+        )}
+
+        {ctx.kind === 'tab' && targetTab && (
+          <>
+            <button
+              type="button"
+              onClick={() => send('folder_act', { op: 'create_with_tab', tabId: targetTab.id })}
+              className="w-full px-2.5 py-1.5 rounded-lg text-left hover:bg-zinc-800/90 flex items-center gap-2 cursor-pointer"
+            >
+              <Folder className="w-3.5 h-3.5 text-(--a)" />
+              <span>Новая папка с вкладкой</span>
+            </button>
+            {allFolders.map(f => (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => send('folder_act', { op: 'assign', tabId: targetTab.id, folderId: f.id })}
+                className="w-full px-2.5 py-1.5 rounded-lg text-left hover:bg-zinc-800/90 flex items-center gap-2 cursor-pointer"
+              >
+                <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: f.color }} />
+                <span className="truncate">В папку «{f.name}»</span>
+              </button>
+            ))}
+            {targetTab.folderId && (
+              <button
+                type="button"
+                onClick={() => send('folder_act', { op: 'assign', tabId: targetTab.id, folderId: '' })}
+                className="w-full px-2.5 py-1.5 rounded-lg text-left hover:bg-zinc-800/90 text-amber-300 cursor-pointer"
+              >
+                Убрать из папки
+              </button>
+            )}
+            <div className="my-1 border-t border-zinc-800" />
+            <button
+              type="button"
+              onClick={() => send('folder_act', { op: 'sleep_tab', tabId: targetTab.id })}
+              className="w-full px-2.5 py-1.5 rounded-lg text-left hover:bg-zinc-800/90 flex items-center gap-2 text-zinc-300 cursor-pointer"
+            >
+              <Moon className="w-3.5 h-3.5 text-(--a)" />
+              <span>Усыпить вкладку</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => send('folder_act', { op: 'close_tab', tabId: targetTab.id })}
+              className="w-full px-2.5 py-1.5 rounded-lg text-left hover:bg-red-500/20 text-red-300 cursor-pointer"
+            >
+              Закрыть вкладку
+            </button>
+          </>
+        )}
+
+        {ctx.kind === 'folder' && targetFld && (
+          <>
+            <button
+              type="button"
+              onClick={() => send('folder_act', { op: 'add_in_folder', folderId: targetFld.id })}
+              className="w-full px-2.5 py-1.5 rounded-lg text-left hover:bg-zinc-800/90 flex items-center gap-2 text-(--a) font-medium cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Новая вкладка в папке</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => send('folder_act', { op: 'rename_prompt', folderId: targetFld.id })}
+              className="w-full px-2.5 py-1.5 rounded-lg text-left hover:bg-zinc-800/90 cursor-pointer"
+            >
+              Переименовать папку
+            </button>
+            <div className="px-2.5 py-1.5 flex items-center justify-between gap-1.5">
+              <div className="flex items-center gap-1">
+                {FOLDER_COLORS.map(c => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    title={c.label}
+                    onClick={() => send('folder_act', { op: 'recolor', folderId: targetFld.id, color: c.hex })}
+                    style={{ backgroundColor: c.hex }}
+                    className={`w-3.5 h-3.5 rounded-full cursor-pointer border ${targetFld.color === c.hex ? 'border-white scale-110' : 'border-transparent opacity-80 hover:opacity-100'}`}
+                  />
+                ))}
+              </div>
+              <div className="h-3.5 w-px bg-zinc-800 shrink-0" />
+              <button
+                type="button"
+                title="Выбрать иконку папки (Кино, Работа, Игры и др.)"
+                onClick={() => setIconMenuOpen(o => !o)}
+                className="h-6 px-2 rounded bg-zinc-900 border border-zinc-800 hover:border-zinc-600 text-[10.5px] text-zinc-200 flex items-center gap-1 cursor-pointer shrink-0"
+              >
+                {(() => {
+                  const curIc = FOLDER_ICON_LIST.find(x => x.id === (targetFld.icon || 'grid')) || FOLDER_ICON_LIST[0];
+                  const CurGlyph = curIc.Icon;
+                  return <CurGlyph className="w-3 h-3" style={{ color: targetFld.color }} />;
+                })()}
+                <ChevronDown className={`w-3 h-3 text-zinc-400 transition-transform ${iconMenuOpen ? 'rotate-180' : ''}`} />
+              </button>
+            </div>
+            {iconMenuOpen && (
+              <div className="mx-1.5 mb-1 p-1.5 rounded-lg bg-[#09090f] border border-zinc-800 grid grid-cols-2 gap-1">
+                {FOLDER_ICON_LIST.map(ic => {
+                  const Ic = ic.Icon;
+                  const isSel = (targetFld.icon || 'grid') === ic.id;
+                  return (
+                    <button
+                      key={ic.id}
+                      type="button"
+                      onClick={() => send('folder_act', { op: 'reicon', folderId: targetFld.id, icon: ic.id })}
+                      className={`px-2 py-1 rounded text-left text-[10.5px] flex items-center gap-1.5 cursor-pointer transition ${isSel ? 'bg-(--a) text-black font-semibold' : 'text-zinc-300 hover:bg-zinc-800/90'}`}
+                    >
+                      <Ic className="w-3 h-3 shrink-0" />
+                      <span className="truncate">{ic.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            <div className="my-1 border-t border-zinc-800" />
+            <button
+              type="button"
+              onClick={() => send('folder_act', { op: 'ungroup', folderId: targetFld.id })}
+              className="w-full px-2.5 py-1.5 rounded-lg text-left hover:bg-zinc-800/90 text-zinc-300 cursor-pointer"
+            >
+              Разгруппировать вкладки
+            </button>
+            <button
+              type="button"
+              onClick={() => send('folder_act', { op: 'close_folder', folderId: targetFld.id })}
+              className="w-full px-2.5 py-1.5 rounded-lg text-left hover:bg-red-500/20 text-red-300 cursor-pointer"
+            >
+              Закрыть все вкладки папки
+            </button>
+          </>
+        )}
+      </div>
+    );
+  }
   else if (st.mode === 'hints') {
     body = (
       <div className="w-full h-full rounded-xl bg-[#0d0d13] border border-(--a)/45 shadow-[0_14px_38px_rgba(0,0,0,0.75)] overflow-hidden py-1">
@@ -203,7 +409,7 @@ function NativeHeaderPopup() {
       style={{
         opacity: vis ? 1 : 0,
         transform: vis ? 'translateY(0px) scale(1)' : 'translateY(-10px) scale(0.96)',
-        transition: 'opacity 200ms cubic-bezier(0.16, 1, 0.3, 1), transform 220ms cubic-bezier(0.16, 1, 0.3, 1)',
+        transition: isPeeking.current && vis ? 'none' : 'opacity 200ms cubic-bezier(0.16, 1, 0.3, 1), transform 220ms cubic-bezier(0.16, 1, 0.3, 1)',
       }}
       className="w-full h-full bg-transparent"
     >
@@ -228,7 +434,7 @@ export default function App() {
   const [focused, setFocused] = useState(false);
   const [hintIdx, setHintIdx] = useState(-1);
   const [hints, setHints] = useState<string[]>([]);
-  const [menu, setMenu] = useState<'' | 'bm' | 'dl' | 'ext' | 'vpn' | 'tabs'>('');
+  const [menu, setMenu] = useState<'' | 'bm' | 'dl' | 'ext' | 'vpn' | 'tabs' | 'tab_ctx'>('');
   const [extPopupUrl, setExtPopupUrl] = useState<string | null>(null);
   const [extNotice, setExtNotice] = useState('');
   const [updState, setUpdState] = useState<UpdateState | null>(null);
@@ -256,6 +462,84 @@ export default function App() {
     const i = els.findIndex(el => { const r = el.getBoundingClientRect(); return x < r.left + r.width / 2; });
     return i < 0 ? els.length : i;
   };
+  const [folders, setFolders] = useState<TabFolder[]>(() => {
+    try {
+      const arr = JSON.parse(localStorage.getItem('enzli.tab_folders') || '[]');
+      return Array.isArray(arr) ? arr.filter((f: any) => f && typeof f.id === 'string' && typeof f.name === 'string') : [];
+    } catch { return []; }
+  });
+  const [tabCtx, setTabCtx] = useState<{ x: number; y: number; tabId?: string; folderId?: string } | null>(null);
+  const [renamingFolderId, setRenamingFolderId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const hydratedRef = React.useRef(false);
+
+  useEffect(() => {
+    if (WIN_ID !== 'main' || !hydratedRef.current) return;
+    const usedIds = new Set(tabs.map(t => t.folderId).filter(Boolean));
+    const cleaned = folders.filter(f => usedIds.has(f.id));
+    if (cleaned.length !== folders.length) {
+      setFolders(cleaned);
+      return;
+    }
+    try {
+      localStorage.setItem('enzli.tab_folders', JSON.stringify(folders));
+      localStorage.setItem('enzli.session_tabs', JSON.stringify(tabs.map(t => ({ title: t.title, url: t.url, folderId: t.folderId }))));
+      flushSettingsNow();
+    } catch {}
+  }, [folders, tabs]);
+
+  useEffect(() => {
+    if (!tabCtx) return;
+    const closeCtx = () => setTabCtx(null);
+    window.addEventListener('pointerdown', closeCtx);
+    return () => window.removeEventListener('pointerdown', closeCtx);
+  }, [tabCtx]);
+
+  const createFolderWithTab = (tabId: string) => {
+    const fid = `fld-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+    const color = FOLDER_COLORS[folders.length % FOLDER_COLORS.length].hex;
+    const nf: TabFolder = { id: fid, name: 'Папка', color, collapsed: true };
+    setFolders(prev => [...prev, nf]);
+    setTabs(prev => prev.map(t => (t.id === tabId ? { ...t, folderId: fid } : t)));
+    setRenamingFolderId(fid);
+    setRenameDraft('Папка');
+  };
+
+  const assignTabToFolder = (tabId: string, folderId?: string) => {
+    setTabs(prev => {
+      const moving = prev.find(t => t.id === tabId);
+      if (!moving) return prev;
+      const updated: Tab = { ...moving, folderId };
+      if (!folderId) {
+        return prev.map(t => (t.id === tabId ? updated : t));
+      }
+      const without = prev.filter(t => t.id !== tabId);
+      let lastIdx = -1;
+      without.forEach((x, idx) => { if (x.folderId === folderId) lastIdx = idx; });
+      if (lastIdx >= 0) {
+        without.splice(lastIdx + 1, 0, updated);
+        return without;
+      }
+      return prev.map(t => (t.id === tabId ? updated : t));
+    });
+
+  };
+
+  const toggleFolderCollapse = (folderId: string) => {
+    setFolders(prev => prev.map(f => (f.id === folderId ? { ...f, collapsed: !f.collapsed } : f)));
+  };
+
+  const ungroupFolder = (folderId: string) => {
+    setTabs(prev => prev.map(t => (t.folderId === folderId ? { ...t, folderId: undefined } : t)));
+    setFolders(prev => prev.filter(f => f.id !== folderId));
+  };
+
+  const closeFolderTabs = (folderId: string) => {
+    const victims = tabs.filter(t => t.folderId === folderId).map(t => t.id);
+    victims.forEach(id => closeTab(id));
+    setFolders(prev => prev.filter(f => f.id !== folderId));
+  };
+
   const [confirmCloseOpen, setConfirmCloseOpen] = useState(false);
   const [sleepingIds, setSleepingIds] = useState<Record<string, boolean>>(() => boot.lazySleep || {});
   const [loadingTabs, setLoadingTabs] = useState<Record<string, boolean>>({});
@@ -315,7 +599,7 @@ export default function App() {
     const u3 = listen<string>('pane-focus', e => {
       setPane(e.payload === splitTab?.id ? 'r' : 'l');
       addrInputRef.current?.blur();
-      closeAllOverlays();
+      if (menuRef.current !== 'tab_ctx') closeAllOverlays();
     });
     return () => { [u1, u2, u3].forEach(u => u.then(f => f())); };
   }, [splitTab?.id, extPopupUrl]);
@@ -376,8 +660,28 @@ export default function App() {
     };
     installSettingsPersistence();
     restoreSettingsFromDisk().then(restored => {
+      hydratedRef.current = true;
       if (restored) {
         syncUi();
+        if (WIN_ID === 'main') {
+          try {
+            const diskFolders = JSON.parse(localStorage.getItem('enzli.tab_folders') || '[]');
+            const diskTabs = JSON.parse(localStorage.getItem('enzli.session_tabs') || '[]');
+            if (Array.isArray(diskFolders) && diskFolders.length > 0 && Array.isArray(diskTabs) && diskTabs.length > 0) {
+              const base = Date.now();
+              const rebuilt: Tab[] = diskTabs.map((t: any, i: number) => ({
+                id: `tab-${base}-${i + 1}`,
+                title: repairMojibake(String(t.title || 'Новая вкладка')),
+                url: repairMojibake(String(t.url || NEWTAB)),
+                folderId: typeof t.folderId === 'string' && t.folderId ? t.folderId : undefined,
+              }));
+              setFolders(diskFolders);
+              setTabs(rebuilt);
+              const idx = Number(localStorage.getItem('enzli.session_idx') || '0');
+              setActiveId((rebuilt[idx] || rebuilt[0]).id);
+            }
+          } catch {}
+        }
         invoke('set_privacy_config', { cfg: readPrivacyCfg(Number(localStorage.getItem('enzli.header_h') || (localStorage.getItem('enzli.compact') === '1' ? '40' : '50'))) }).catch(() => {});
       }
     });
@@ -521,10 +825,11 @@ export default function App() {
   }, [addr, suggestOn, focused]);
 
   useEffect(() => {
-    if (localStorage.getItem('enzli.restore') !== '1') return;
-    localStorage.setItem('enzli.session_tabs', JSON.stringify(tabs.map(t => ({ title: t.title, url: t.url }))));
+    const hasFolders = folders.length > 0 || tabs.some(t => Boolean(t.folderId));
+    if (localStorage.getItem('enzli.restore') !== '1' && !hasFolders) return;
+    localStorage.setItem('enzli.session_tabs', JSON.stringify(tabs.map(t => ({ title: t.title, url: t.url, folderId: t.folderId }))));
     localStorage.setItem('enzli.session_idx', String(Math.max(0, tabs.findIndex(t => t.id === activeId))));
-  }, [tabs, activeId]);
+  }, [tabs, folders, activeId]);
 
   const openFind = () => {
     if (!isWeb(act.url)) return;
@@ -536,6 +841,16 @@ export default function App() {
       if ((e.ctrlKey || e.metaKey) && e.code === 'KeyF') { e.preventDefault(); openFind(); }
     };
     window.addEventListener('keydown', onKey);
+    const openExternalUrls = (urls: string[]) => {
+      if (!Array.isArray(urls) || urls.length === 0) return;
+      urls.forEach((u, idx) => {
+        if (!u) return;
+        if (idx === 0 && tabs.length === 1 && tabs[0].url === NEWTAB) open(u);
+        else addTab(u);
+      });
+    };
+    invoke<string[]>('take_pending_open_urls').then(openExternalUrls).catch(() => {});
+    const unExtUrls = listen<string[]>('external-open-urls', e => openExternalUrls(e.payload));
     const unHk = listen<string>('app-hotkey', e => { if (e.payload === 'find') openFind(); });
     invoke<boolean>('win_control', { winId: WIN_ID, action: 'query' }).then(v => setMaximized(Boolean(v))).catch(() => {});
     const unMax = listen<boolean>('window-maximized', e => setMaximized(Boolean(e.payload)));
@@ -544,7 +859,7 @@ export default function App() {
       const cleanId = rawLbl.replace(/^tab-/, '');
       if (cleanId) setSleepingIds(prev => ({ ...prev, [cleanId]: true }));
     });
-    return () => { window.removeEventListener('keydown', onKey); unHk.then(f => f()); unMax.then(f => f()); unSleep.then(f => f()); };
+    return () => { window.removeEventListener('keydown', onKey); unExtUrls.then(f => f()); unHk.then(f => f()); unMax.then(f => f()); unSleep.then(f => f()); };
   }, [act.id, act.url, compact]);
 
   useEffect(() => {
@@ -680,8 +995,32 @@ export default function App() {
 
   const addrFormRef = React.useRef<HTMLFormElement>(null);
   const addrInputRef = React.useRef<HTMLInputElement>(null);
+  const openTabCtxOverlay = (ctx: any, x: number, y: number, w = 228, h = 210) => {
+    setMenu('tab_ctx');
+    menuRef.current = 'tab_ctx';
+    const px = Math.max(6, Math.min(x, window.innerWidth - w - 6));
+    invoke('overlay', {
+      label: 'header-popup',
+      show: true,
+      activate: true,
+      x: px,
+      y,
+      w,
+      h,
+      data: { mode: 'tab_ctx', ctx, tabs, folders, activeId, px, py: y }
+    }).catch(() => {});
+  };
+  useEffect(() => {
+    if (!menu) return;
+    const onGlobalDown = (e: PointerEvent) => {
+      if (e.button === 0) closeAllOverlays();
+    };
+    window.addEventListener('pointerdown', onGlobalDown, true);
+    return () => window.removeEventListener('pointerdown', onGlobalDown, true);
+  }, [menu]);
+  const [dragOverFolderId, setDragOverFolderId] = useState<string | null>(null);
   const showPopup = (mode: string, x: number, y: number, w: number, h: number) =>
-    invoke('overlay', { label: 'header-popup', show: true, activate: mode !== 'hints', x, y, w, h, data: { mode, tabs, activeId, activeUrl: act.url, hints, idx: hintIdx } }).catch(() => {});
+    invoke('overlay', { label: 'header-popup', show: true, activate: mode !== 'hints', x, y, w, h, data: { mode, tabs, folders, activeId, activeUrl: act.url, hints, idx: hintIdx } }).catch(() => {});
   const menuRef = React.useRef('');
   menuRef.current = menu;
   const lastClosed = React.useRef<{ mode: string; at: number }>({ mode: '', at: 0 });
@@ -703,7 +1042,32 @@ export default function App() {
       invoke<any>('vless_status').then(st => { if (st) setVpnActive(Boolean(st.running)); }).catch(() => {});
     };
     syncVpnBtn();
-    invoke<any>('vless_status').then(s => {
+    invoke<any>('vless_status').then(async s => {
+      const autoConn = localStorage.getItem('enzli.vpn_auto_connect') === '1';
+      const actNodeId = localStorage.getItem('enzli.vless_active_id') || '';
+      if (!s?.running && autoConn && actNodeId) {
+        try {
+          const allNodes: VlessNode[] = JSON.parse(localStorage.getItem('enzli.vless_nodes') || '[]');
+          const node = allNodes.find(n => n.id === actNodeId);
+          if (node) {
+            const appMode = (localStorage.getItem('enzli.vpn_app_mode') as any) || 'all';
+            const apps = (() => { try { return JSON.parse(localStorage.getItem('enzli.vpn_apps') || '[]'); } catch { return []; } })();
+            const rMode = localStorage.getItem('enzli.route_mode') || 'ru';
+            const doms = (() => { try { return JSON.parse(localStorage.getItem('enzli.route_domains') || '[]'); } catch { return []; } })();
+            const cfgJson = buildXrayConfig(node, 10808, { httpPort: 10809, appMode, apps, routeMode: rMode, customDomains: doms });
+            await invoke('vless_start', { configJson: cfgJson, name: node.name });
+            const svc = sourceOf(node);
+            localStorage.setItem('enzli.proxy_on', '1');
+            localStorage.setItem('enzli.proxy_service', svc);
+            localStorage.setItem('enzli.proxy', 'socks5://127.0.0.1:10808');
+            localStorage.setItem('enzli.proxy_bypass', buildBypassString(rMode, doms));
+            const topH = Number(localStorage.getItem('enzli.header_h') || (localStorage.getItem('enzli.compact') === '1' ? '40' : '50'));
+            await invoke('set_privacy_config', { cfg: readPrivacyCfg(topH) }).catch(() => {});
+            syncVpnBtn();
+            return;
+          }
+        } catch {}
+      }
       const curPx = localStorage.getItem('enzli.proxy') || '';
       if (!s?.running && curPx.includes('127.0.0.1:10808')) {
         localStorage.setItem('enzli.proxy', '');
@@ -733,7 +1097,7 @@ export default function App() {
 
   useEffect(() => {
     const handleAct = (act: string, val: any) => {
-      if (act !== 'vpn_sync') {
+      if (act !== 'vpn_sync' && !(act === 'folder_act' && val?.keepOpen)) {
         if (act === 'close' && menuRef.current) lastClosed.current = { mode: menuRef.current, at: Date.now() };
         setMenu('');
         invoke('overlay', { label: 'header-popup', show: false, activate: false, x: 0, y: 0, w: 0, h: 0, data: null }).catch(() => {});
@@ -760,6 +1124,52 @@ export default function App() {
           }
           window.dispatchEvent(new Event('enzli-vless-sync'));
         }).catch(() => {});
+      }
+      else if (act === 'folder_act' && val) {
+        if (!val.keepOpen) closeAllOverlays();
+        const op = String(val.op || '');
+        if (op === 'create_with_tab' && val.tabId) createFolderWithTab(val.tabId);
+        else if (op === 'assign' && val.tabId) assignTabToFolder(val.tabId, val.folderId || undefined);
+        else if (op === 'toggle_collapse' && val.folderId) toggleFolderCollapse(val.folderId);
+        else if (op === 'select_tab' && val.tabId) { setActiveId(val.tabId); setPane('l'); }
+        else if (op === 'close_tab' && val.tabId) closeTab(val.tabId);
+        else if (op === 'sleep_tab' && val.tabId) invoke('suspend_tab_webview', { label: val.tabId }).catch(() => {});
+        else if (op === 'rename_prompt' && val.folderId) {
+          const f = folders.find(x => x.id === val.folderId);
+          if (f) { setRenamingFolderId(f.id); setRenameDraft(f.name); }
+        }
+        else if (op === 'recolor' && val.folderId && val.color) {
+          setFolders(prev => prev.map(x => (x.id === val.folderId ? { ...x, color: val.color } : x)));
+        }
+        else if (op === 'reicon' && val.folderId && val.icon) {
+          setFolders(prev => prev.map(x => (x.id === val.folderId ? { ...x, icon: val.icon } : x)));
+        }
+        else if (op === 'ungroup' && val.folderId) ungroupFolder(val.folderId);
+        else if (op === 'close_folder' && val.folderId) closeFolderTabs(val.folderId);
+        else if (op === 'add_in_folder' && val.folderId) {
+          setSplitId(null);
+          const id = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+          setTabs(ts => {
+            let lastIdx = -1;
+            ts.forEach((x, idx) => { if (x.folderId === val.folderId) lastIdx = idx; });
+            const newTab: Tab = { id, title: 'Новая вкладка', url: NEWTAB, folderId: val.folderId };
+            if (lastIdx >= 0) {
+              const copy = [...ts];
+              copy.splice(lastIdx + 1, 0, newTab);
+              return copy;
+            }
+            return [...ts, newTab];
+          });
+          setActiveId(id);
+        }
+        else if (op === 'reorder_folders' && Array.isArray(val.order)) {
+          setFolders(prev => {
+            const map = new Map(prev.map(f => [f.id, f]));
+            const next = val.order.map((id: string) => map.get(id)).filter(Boolean) as TabFolder[];
+            prev.forEach(f => { if (!next.some(x => x.id === f.id)) next.push(f); });
+            return next;
+          });
+        }
       }
     };
     const unAct = listen<any>('popup-action', e => { if (e.payload) handleAct(e.payload.act, e.payload.val); });
@@ -836,8 +1246,7 @@ export default function App() {
         style={{ position: 'relative', zIndex: 60 }}
         onMouseDown={e => {
           if (!(e.target as HTMLElement).closest('button,input,select,form,[data-no-drag]') && e.buttons === 1 && e.detail === 1) {
-            const only = tabs.length === 1 ? tabs[0] : null;
-            invoke('drag_win', { winId: WIN_ID, url: only?.url, title: only?.title }).catch(() => {});
+            invoke('drag_win', { winId: WIN_ID, url: null, title: null }).catch(() => {});
           }
         }}
         onDoubleClick={e => {
@@ -848,12 +1257,126 @@ export default function App() {
         className={`${headerH === 40 ? 'h-10' : headerH === 58 ? 'h-[58px]' : 'h-[50px]'} ${fs ? 'hidden!' : ''} px-2.5 flex items-center gap-2 bg-[#0b0b10] border-b border-zinc-800/90 shrink-0`}
       >
         <div className="flex items-center gap-1 flex-1 min-w-0 overflow-hidden">
-          {tabs.map((t, i) => (
+          {[
+            ...folders.flatMap(f => tabs.filter(x => x.folderId === f.id)),
+            ...tabs.filter(x => !x.folderId || !folders.some(f => f.id === x.folderId)),
+          ].map((t, i, orderedTabs) => {
+            const fld = t.folderId ? folders.find(f => f.id === t.folderId) : undefined;
+            const prevSameFolder = i > 0 && t.folderId && orderedTabs[i - 1].folderId === t.folderId;
+            const folderTabs = fld ? tabs.filter(x => x.folderId === fld.id) : [];
+            const showFolderChip = Boolean(fld && !prevSameFolder);
+            const isHiddenByCollapse = Boolean(fld?.collapsed && t.id !== activeId && t.id !== splitId);
+
+            return (
+              <React.Fragment key={t.id}>
+                {showFolderChip && fld && (
+                  <div
+                    data-no-drag="true"
+                    data-folder-id={fld.id}
+                    onPointerDown={e => {
+                      if (e.button !== 0 || renamingFolderId === fld.id || (e.target as HTMLElement).closest('input')) return;
+                      const sx = e.clientX, sy = e.clientY;
+                      let lastSwapX = sx;
+                      let didDrag = false;
+                      const onMove = (ev: PointerEvent) => {
+                        if (!(ev.buttons & 1)) { stop(); return; }
+                        if (Math.hypot(ev.clientX - sx, ev.clientY - sy) > 6) {
+                          didDrag = true;
+                          wasDraggedRef.current = true;
+                        }
+                        if (didDrag && Math.abs(ev.clientX - lastSwapX) > 34) {
+                          const dir = ev.clientX > lastSwapX ? 1 : -1;
+                          lastSwapX = ev.clientX;
+                          setFolders(prev => {
+                            const idx = prev.findIndex(x => x.id === fld.id);
+                            const target = idx + dir;
+                            if (idx < 0 || target < 0 || target >= prev.length) return prev;
+                            const copy = [...prev];
+                            const [moved] = copy.splice(idx, 1);
+                            copy.splice(target, 0, moved);
+                            return copy;
+                          });
+                        }
+                      };
+                      const stop = () => {
+                        window.removeEventListener('pointermove', onMove);
+                        window.removeEventListener('pointerup', stop);
+                        window.removeEventListener('pointercancel', stop);
+                        if (didDrag) setTimeout(() => { wasDraggedRef.current = false; }, 60);
+                      };
+                      window.addEventListener('pointermove', onMove);
+                      window.addEventListener('pointerup', stop);
+                      window.addEventListener('pointercancel', stop);
+                    }}
+                    onClick={e => {
+                      if (renamingFolderId === fld.id || wasDraggedRef.current) return;
+                      const r = e.currentTarget.getBoundingClientRect();
+                      if (fld.collapsed) {
+                        const popH = Math.min(340, 82 + folderTabs.length * 32);
+                        openTabCtxOverlay({ kind: 'folder_peek', folderId: fld.id }, r.left, r.bottom + 6, 260, popH);
+                      } else {
+                        toggleFolderCollapse(fld.id);
+                      }
+                    }}
+                    onContextMenu={e => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const r = e.currentTarget.getBoundingClientRect();
+                      openTabCtxOverlay({ kind: 'folder', folderId: fld.id }, r.left, r.bottom + 6, 236, 336);
+                    }}
+                    onDoubleClick={e => {
+                      e.stopPropagation();
+                      closeAllOverlays();
+                      setRenamingFolderId(fld.id);
+                      setRenameDraft(fld.name);
+                    }}
+                    title={`Папка «${fld.name}» (${folderTabs.length}) — клик: открыть/свернуть, ПКМ: настройки`}
+                    style={{
+                      borderColor: dragOverFolderId === fld.id ? '#ffffff' : fld.color,
+                      backgroundColor: dragOverFolderId === fld.id ? `color-mix(in srgb, ${fld.color} 34%, #141422)` : `color-mix(in srgb, ${fld.color} 14%, #101018)`,
+                    }}
+                    className="h-7 px-2 rounded-lg border flex items-center gap-1.5 text-xs cursor-pointer shrink-0 transition hover:brightness-110"
+                  >
+                    {renderFolderGlyph(fld.icon, fld.color, folderTabs)}
+                    {renamingFolderId === fld.id ? (
+                      <input
+                        autoFocus
+                        value={renameDraft}
+                        onClick={e => e.stopPropagation()}
+                        onChange={e => setRenameDraft(e.target.value)}
+                        onBlur={() => {
+                          const clean = renameDraft.trim() || 'Папка';
+                          setFolders(prev => prev.map(x => (x.id === fld.id ? { ...x, name: clean } : x)));
+                          setRenamingFolderId(null);
+                        }}
+                        onKeyDown={e => {
+                          if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                          if (e.key === 'Escape') setRenamingFolderId(null);
+                        }}
+                        className="w-20 bg-black/60 border border-white/20 rounded px-1 text-[11px] text-white outline-none"
+                      />
+                    ) : (
+                      <span className="max-w-[92px] truncate font-medium text-[11px] text-zinc-100">{fld.name}</span>
+                    )}
+                    <span className="text-[10px] font-mono opacity-75 text-zinc-300">{folderTabs.length}</span>
+                  </div>
+                )}
+                {!isHiddenByCollapse && (
             <div
-              key={t.id}
               data-no-drag="true"
               data-tab-id={t.id}
-              style={{ boxShadow: dropIdx === i ? '-3px 0 0 var(--a)' : dropIdx === tabs.length && i === tabs.length - 1 ? '3px 0 0 var(--a)' : undefined }}
+              style={{
+                boxShadow: dropIdx === i ? '-3px 0 0 var(--a)' : dropIdx === tabs.length && i === tabs.length - 1 ? '3px 0 0 var(--a)' : undefined,
+                borderBottomColor: fld ? fld.color : undefined,
+                borderBottomWidth: fld ? '2px' : undefined,
+              }}
+              onContextMenu={e => {
+                e.preventDefault();
+                e.stopPropagation();
+                const r = e.currentTarget.getBoundingClientRect();
+                const h = Math.min(320, 145 + folders.length * 30 + (t.folderId ? 30 : 0));
+                openTabCtxOverlay({ kind: 'tab', tabId: t.id }, Math.min(e.clientX, r.right - 40), r.bottom + 6, 228, h);
+              }}
               onAuxClick={e => { if (e.button === 1) closeTab(t.id); }}
               onPointerDown={e => {
                 if (e.button !== 0 || (e.target as HTMLElement).closest('button')) return;
@@ -862,7 +1385,13 @@ export default function App() {
                 const rect = e.currentTarget.getBoundingClientRect();
                 const grabX = 10 + sx - rect.left;
                 let detached = false, lastSwapX = sx;
+                let hoverFld: string | null = null;
                 const stop = () => {
+                  if (hoverFld) {
+                    assignTabToFolder(t.id, hoverFld);
+                  }
+                  hoverFld = null;
+                  setDragOverFolderId(null);
                   window.removeEventListener('pointermove', onMove);
                   window.removeEventListener('pointerup', stop);
                   window.removeEventListener('pointercancel', stop);
@@ -871,9 +1400,36 @@ export default function App() {
                   if (detached) return;
                   if (!(ev.buttons & 1)) { stop(); return; }
                   const dist = Math.hypot(ev.clientX - sx, ev.clientY - sy);
+                  if (dist > 8) {
+                    const fEls = Array.from(document.querySelectorAll<HTMLElement>('[data-folder-id]'));
+                    const hitFld = fEls.find(el => {
+                      const r = el.getBoundingClientRect();
+                      return ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top - 6 && ev.clientY <= r.bottom + 6;
+                    });
+                    let nextFld = hitFld?.dataset.folderId || null;
+                    if (!nextFld) {
+                      const tEls = Array.from(document.querySelectorAll<HTMLElement>('[data-tab-id]'));
+                      const hitTabEl = tEls.find(el => {
+                        const tid = el.dataset.tabId;
+                        if (!tid || tid === t.id) return false;
+                        const r = el.getBoundingClientRect();
+                        return ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top - 6 && ev.clientY <= r.bottom + 6;
+                      });
+                      if (hitTabEl?.dataset.tabId) {
+                        const targetTab = tabsRef.current.find(x => x.id === hitTabEl.dataset.tabId);
+                        if (targetTab?.folderId && targetTab.folderId !== t.folderId) {
+                          nextFld = targetTab.folderId;
+                        }
+                      }
+                    }
+                    if (nextFld !== hoverFld) {
+                      hoverFld = nextFld;
+                      setDragOverFolderId(nextFld);
+                    }
+                  }
                   const single = tabsRef.current.length === 1;
                   const out = ev.clientY > 64 || ev.clientY < -16 || ev.clientX < -24 || ev.clientX > window.innerWidth + 24;
-                  if (single ? dist > 6 : out && dist > 16) {
+                  if (out && dist > 20) {
                     detached = true;
                     stop();
                     const tab = tabsRef.current.find(x => x.id === t.id);
@@ -898,6 +1454,7 @@ export default function App() {
                       const idx = prev.findIndex(x => x.id === t.id);
                       const target = idx + dir;
                       if (idx < 0 || target < 0 || target >= prev.length) return prev;
+                      if ((prev[idx].folderId || '') !== (prev[target].folderId || '')) return prev;
                       const copy = [...prev];
                       const [moved] = copy.splice(idx, 1);
                       copy.splice(target, 0, moved);
@@ -921,8 +1478,11 @@ export default function App() {
                 </button>
               )}
             </div>
-          ))}
-          <button type="button" onClick={() => addTab(NEWTAB)} className="w-7 h-7 rounded-lg hover:bg-zinc-800/80 flex items-center justify-center text-zinc-400 hover:text-white shrink-0">
+                )}
+              </React.Fragment>
+            );
+          })}
+          <button type="button" data-no-drag="true" onClick={() => addTab(NEWTAB)} className="w-7 h-7 rounded-lg hover:bg-zinc-800/80 flex items-center justify-center text-zinc-400 hover:text-white shrink-0">
             <Plus className="w-3.5 h-3.5" />
           </button>
         </div>

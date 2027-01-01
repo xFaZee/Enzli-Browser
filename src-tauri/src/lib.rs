@@ -119,6 +119,7 @@ struct AppState {
     tab_target_url: Mutex<std::collections::HashMap<String, String>>,
     mem_saver_secs: Mutex<u64>,
     mem_saver_whitelist: Mutex<Vec<String>>,
+    pending_urls: Mutex<Vec<String>>,
     mem_saver_skip_media: Mutex<bool>,
     plugins: Mutex<Vec<String>>,
     wv_gen: Mutex<u32>,
@@ -409,11 +410,15 @@ fn load_settings_file(app: tauri::AppHandle) -> String {
 }
 
 #[tauri::command]
-fn export_settings_backup(json: String) -> Result<bool, String> {
-    let Some(path) = rfd::FileDialog::new()
-        .set_file_name("enzli-profile-backup.json")
-        .add_filter("JSON", &["json"])
-        .save_file() else { return Ok(false); };
+fn export_settings_backup(json: String, file_name: Option<String>) -> Result<bool, String> {
+    let fname = file_name.unwrap_or_else(|| "enzli-profile-backup.json".to_string());
+    let mut dlg = rfd::FileDialog::new().set_file_name(&fname);
+    if fname.ends_with(".enzli") {
+        dlg = dlg.add_filter("Enzli Backup", &["enzli"]).add_filter("JSON", &["json"]);
+    } else {
+        dlg = dlg.add_filter("JSON", &["json"]).add_filter("Enzli Backup", &["enzli"]);
+    }
+    let Some(path) = dlg.save_file() else { return Ok(false); };
     std::fs::write(path, json.as_bytes()).map_err(|e| e.to_string())?;
     Ok(true)
 }
@@ -421,7 +426,7 @@ fn export_settings_backup(json: String) -> Result<bool, String> {
 #[tauri::command]
 fn import_settings_backup() -> Result<Option<String>, String> {
     let Some(path) = rfd::FileDialog::new()
-        .add_filter("JSON", &["json"])
+        .add_filter("Enzli Backup / JSON", &["enzli", "json"])
         .pick_file() else { return Ok(None); };
     let data = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     Ok(Some(data))
@@ -1947,38 +1952,128 @@ fn zapret_spawn_preset(state: &AppState, preset: &str) -> Result<(), String> {
             *state.cfg.lock().unwrap() = cfg;
         }
         let raw_bat = std::fs::read_to_string(&bat_path).map_err(|e| e.to_string())?;
-        let silent_bat_content = raw_bat
-            .lines()
-            .map(|line| {
-                let low = line.trim_start().to_ascii_lowercase();
-                if low.starts_with("start ") {
-                    if let Some(pos) = line.to_ascii_lowercase().find("winws") {
-                        let q_pos = line[..pos].rfind('"').unwrap_or(pos);
-                        let exe_part = &line[q_pos..];
-                        let browser_only = ZAPRET_EXCLUDE_RU.load(std::sync::atomic::Ordering::SeqCst);
-                        let mut final_exe = exe_part.to_string();
-                        if browser_only {
-                            // Browser-only mode: bypass web traffic (TCP 80,443)
-                            final_exe = final_exe
-                                .replace("--wf-udp=443,50000-50100", "")
-                                .replace("--wf-udp=443,19294-19344,50000-50100", "")
-                                .replace("--wf-udp=443", "");
-                        }
-                        return format!("start \"\" /b {}", final_exe);
-                    }
+        let mut full_cmd = String::new();
+        let mut collecting = false;
+        for line in raw_bat.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                if collecting { continue; }
+                continue;
+            }
+            if trimmed.starts_with("::") || trimmed.to_ascii_lowercase().starts_with("rem ") {
+                continue;
+            }
+            if !collecting && trimmed.to_ascii_lowercase().contains("winws") {
+                collecting = true;
+            }
+            if collecting {
+                let cont = trimmed.ends_with('^');
+                let clean_part = trimmed.trim_end_matches('^').trim();
+                if !full_cmd.is_empty() { full_cmd.push(' '); }
+                full_cmd.push_str(clean_part);
+                if !cont { break; }
+            }
+        }
+        let pos = full_cmd.to_ascii_lowercase().find("winws")
+            .ok_or_else(|| "В пресете не найдена команда запуска winws".to_string())?;
+        let q_pos = full_cmd[..pos].rfind('"').unwrap_or(pos);
+        let mut exe_and_args = full_cmd[q_pos..].to_string();
+
+        let bin_path = root.join("bin");
+        let bin_dir = format!("{}\\", bin_path.to_string_lossy());
+        let lists_dir = format!("{}\\", root.join("lists").to_string_lossy());
+        let lua_dir = format!("{}\\", root.join("lua").to_string_lossy());
+        let root_dir = format!("{}\\", root.to_string_lossy());
+
+        let gf_enabled = root.join("utils").join("game_filter.enabled").exists()
+            || std::fs::read_to_string(root.join("utils").join("game_filter.enabled"))
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false);
+        let gf_tcp = if gf_enabled { "1024-65535" } else { "12" };
+        let gf_udp = if gf_enabled { "1024-65535" } else { "12" };
+
+        for (k, v) in [
+            ("%BIN%", bin_dir.as_str()),
+            ("%bin%", bin_dir.as_str()),
+            ("%LISTS%", lists_dir.as_str()),
+            ("%lists%", lists_dir.as_str()),
+            ("%LUA%", lua_dir.as_str()),
+            ("%lua%", lua_dir.as_str()),
+            ("%~dp0", root_dir.as_str()),
+            ("%GameFilterTCP%", gf_tcp),
+            ("%GAMEFILTERTCP%", gf_tcp),
+            ("%GameFilterUDP%", gf_udp),
+            ("%GAMEFILTERUDP%", gf_udp),
+            ("%GameFilter%", gf_tcp),
+            ("%GAMEFILTER%", gf_tcp),
+            ("%YoutubeWSOptions%", ""),
+            ("%YOUTUBEWSOPTIONS%", ""),
+            ("%YoutubeWSProfile%", ""),
+            ("%YOUTUBEWSPROFILE%", ""),
+        ] {
+            exe_and_args = exe_and_args.replace(k, v);
+        }
+
+        let mut tokens: Vec<String> = Vec::new();
+        let mut cur = String::new();
+        let mut in_quotes = false;
+        for ch in exe_and_args.chars() {
+            if ch == '"' {
+                in_quotes = !in_quotes;
+            } else if ch.is_whitespace() && !in_quotes {
+                if !cur.is_empty() {
+                    tokens.push(std::mem::take(&mut cur));
                 }
-                line.to_string()
-            })
-            .collect::<Vec<_>>()
-            .join("\r\n");
-        let silent_path = root.join(".enzli_silent.bat");
-        std::fs::write(&silent_path, silent_bat_content).map_err(|e| e.to_string())?;
-        let child = std::process::Command::new("cmd.exe")
-            .args(["/c", &silent_path.to_string_lossy()])
-            .current_dir(&root)
+            } else {
+                cur.push(ch);
+            }
+        }
+        if !cur.is_empty() { tokens.push(cur); }
+        if tokens.is_empty() {
+            return Err("Не удалось разобрать аргументы winws".into());
+        }
+
+        // Очищаем любые неизвестные %VAR% из будущих версий Zapret, даже приклеенные через запятую
+        for tok in tokens.iter_mut().skip(1) {
+            while let Some(s) = tok.find('%') {
+                if let Some(e_rel) = tok[s + 1..].find('%') {
+                    let e = s + 1 + e_rel;
+                    tok.replace_range(s..=e, "");
+                } else {
+                    break;
+                }
+            }
+            while tok.contains(",,") {
+                *tok = tok.replace(",,", ",");
+            }
+            *tok = tok.trim_end_matches(',').to_string();
+        }
+        let winws_exe = std::path::PathBuf::from(&tokens[0]);
+        let browser_only = ZAPRET_EXCLUDE_RU.load(std::sync::atomic::Ordering::SeqCst);
+        let args: Vec<String> = tokens.into_iter().skip(1).filter_map(|a| {
+            let clean = a.trim().trim_end_matches(',').to_string();
+            if clean.is_empty() { return None; }
+            if clean.starts_with('%') && clean.ends_with('%') { return None; }
+            if browser_only && (clean.to_ascii_lowercase().starts_with("--wf-udp=") || clean.to_ascii_lowercase().starts_with("--wf-udp-out=")) {
+                return None;
+            }
+            Some(clean)
+        }).collect();
+
+        let work_dir = if bin_path.exists() { bin_path } else { root.clone() };
+        let mut child = std::process::Command::new(&winws_exe)
+            .args(&args)
+            .current_dir(&work_dir)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .creation_flags(0x08000000)
             .spawn()
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| format!("Не удалось запустить winws: {}", e))?;
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        if let Some(st) = child.try_wait().map_err(|e| e.to_string())? {
+            return Err(format!("winws завершился при запуске ({}). Проверьте права администратора или драйвер WinDivert.", st));
+        }
         *state.zapret_pid.lock().unwrap() = Some(child.id());
     }
     Ok(())
@@ -2371,7 +2466,7 @@ fn detach_tab_to_window(url: String, title: String, grab_x: f64, grab_y: f64) ->
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x00000008 | 0x00000200);
+        cmd.creation_flags(0x00000008 | 0x00000200 | 0x08000000);
     }
     let child = cmd.spawn().map_err(|e| e.to_string())?;
     tabdrag::allow_foreground(child.id());
@@ -2433,6 +2528,19 @@ fn set_as_default_browser() -> Result<(), String> {
             (r"HKCU\Software\Clients\StartMenuInternet\Enzli Browser\Capabilities", "ApplicationDescription", "Enzli Browser — приватный браузер"),
             (r"HKCU\Software\Clients\StartMenuInternet\Enzli Browser\Capabilities\URLAssociations", "http", "EnzliHTML"),
             (r"HKCU\Software\Clients\StartMenuInternet\Enzli Browser\Capabilities\URLAssociations", "https", "EnzliHTML"),
+            (r"HKCU\Software\Clients\StartMenuInternet\Enzli Browser\Capabilities\FileAssociations", ".html", "EnzliHTML"),
+            (r"HKCU\Software\Clients\StartMenuInternet\Enzli Browser\Capabilities\FileAssociations", ".htm", "EnzliHTML"),
+            (r"HKCU\Software\Clients\StartMenuInternet\Enzli Browser\Capabilities\FileAssociations", ".shtml", "EnzliHTML"),
+            (r"HKCU\Software\Clients\StartMenuInternet\Enzli Browser\Capabilities\FileAssociations", ".xhtml", "EnzliHTML"),
+            (r"HKCU\Software\Clients\StartMenuInternet\Enzli Browser\Capabilities\FileAssociations", ".mhtml", "EnzliHTML"),
+            (r"HKCU\Software\Clients\StartMenuInternet\Enzli Browser\Capabilities\FileAssociations", ".pdf", "EnzliHTML"),
+            (r"HKCU\Software\Clients\StartMenuInternet\Enzli Browser\Capabilities\FileAssociations", ".svg", "EnzliHTML"),
+            (r"HKCU\Software\Clients\StartMenuInternet\Enzli Browser\Capabilities\FileAssociations", ".webp", "EnzliHTML"),
+            (r"HKCU\Software\Classes\.html\OpenWithProgids", "EnzliHTML", ""),
+            (r"HKCU\Software\Classes\.htm\OpenWithProgids", "EnzliHTML", ""),
+            (r"HKCU\Software\Classes\.pdf\OpenWithProgids", "EnzliHTML", ""),
+            (r"HKCU\Software\Classes\.svg\OpenWithProgids", "EnzliHTML", ""),
+            (r"HKCU\Software\Classes\.webp\OpenWithProgids", "EnzliHTML", ""),
             (r"HKCU\Software\Clients\StartMenuInternet\Enzli Browser\shell\open\command", "", &cmd_val),
             (r"HKCU\Software\RegisteredApplications", "Enzli Browser", r"Software\Clients\StartMenuInternet\Enzli Browser\Capabilities"),
         ];
@@ -2656,7 +2764,86 @@ fn apply_fresh_window_icon(app: &tauri::AppHandle) {
     }
 }
 
+
+fn encode_file_uri_path(p: &std::path::Path) -> String {
+    let raw = p.to_string_lossy().replace('\\', "/");
+    let trimmed = raw.strip_prefix("//?/").unwrap_or(&raw);
+    let mut out = String::from("file:///");
+    for b in trimmed.as_bytes() {
+        match *b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' | b':' => {
+                out.push(*b as char);
+            }
+            _ => {
+                out.push_str(&format!("%{:02X}", b));
+            }
+        }
+    }
+    out
+}
+
+fn normalize_cli_target(arg: &str) -> Option<String> {
+    let a = arg.trim().trim_matches('"');
+    if a.is_empty() || a.starts_with('-') || a.starts_with('/') {
+        return None;
+    }
+    let low = a.to_ascii_lowercase();
+    if low.starts_with("http://") || low.starts_with("https://") || low.starts_with("file://") {
+        return Some(a.to_string());
+    }
+    let path = std::path::Path::new(a);
+    if path.exists() && path.is_file() {
+        let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        return Some(encode_file_uri_path(&canon));
+    }
+    None
+}
+
+fn collect_cli_targets() -> Vec<String> {
+    std::env::args()
+        .skip(1)
+        .filter_map(|a| normalize_cli_target(&a))
+        .collect()
+}
+
+fn ipc_lock_path() -> Option<std::path::PathBuf> {
+    std::env::var("LOCALAPPDATA").ok().map(|d| {
+        let dir = std::path::PathBuf::from(d).join("com.enzli.browser");
+        let _ = std::fs::create_dir_all(&dir);
+        dir.join("ipc.lock")
+    })
+}
+
+fn try_forward_to_running_instance(urls: &[String]) -> bool {
+    if urls.is_empty() {
+        return false;
+    }
+    let Some(lock_path) = ipc_lock_path() else { return false; };
+    let Ok(raw) = std::fs::read_to_string(&lock_path) else { return false; };
+    let mut parts = raw.trim().splitn(2, ':');
+    let Some(port) = parts.next().and_then(|p| p.parse::<u16>().ok()) else { return false; };
+    let Some(token) = parts.next() else { return false; };
+    let Ok(mut stream) = std::net::TcpStream::connect_timeout(
+        &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+        std::time::Duration::from_millis(250),
+    ) else {
+        return false;
+    };
+    use std::io::Write;
+    let payload = format!("{}\n{}\n", token, urls.join("\n"));
+    stream.write_all(payload.as_bytes()).is_ok()
+}
+
+#[tauri::command]
+fn take_pending_open_urls(state: tauri::State<'_, AppState>) -> Vec<String> {
+    std::mem::take(&mut *state.pending_urls.lock().unwrap())
+}
+
 pub fn run() {
+    let cli_urls = collect_cli_targets();
+    if !cli_urls.is_empty() && try_forward_to_running_instance(&cli_urls) {
+        return;
+    }
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         vless::restore_system_proxy_if_owned();
@@ -2692,6 +2879,7 @@ pub fn run() {
             tab_target_url: Mutex::new(Default::default()),
             mem_saver_secs: Mutex::new(0),
             mem_saver_whitelist: Mutex::new(Vec::new()),
+            pending_urls: Mutex::new(Vec::new()),
             mem_saver_skip_media: Mutex::new(true),
             plugins: Mutex::new(vec!["rust-adblock".into()]),
             wv_gen: Mutex::new(0),
@@ -2775,6 +2963,41 @@ pub fn run() {
                 view::hook(app.handle(), &p);
             }
             if let Some(ui) = app.get_webview("ui") { ui.set_focus()?; }
+            {
+                let st = app.state::<AppState>();
+                *st.pending_urls.lock().unwrap() = cli_urls;
+            }
+            if let Ok(listener) = std::net::TcpListener::bind("127.0.0.1:0") {
+                if let Ok(addr) = listener.local_addr() {
+                    let token = format!("{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+                    if let Some(lock_path) = ipc_lock_path() {
+                        let _ = std::fs::write(&lock_path, format!("{}:{}", addr.port(), token));
+                    }
+                    let app_ipc = app.handle().clone();
+                    std::thread::spawn(move || {
+                        use std::io::Read;
+                        for conn in listener.incoming().flatten() {
+                            let mut s = conn;
+                            let _ = s.set_read_timeout(Some(std::time::Duration::from_millis(500)));
+                            let mut buf = String::new();
+                            if s.read_to_string(&mut buf).is_ok() {
+                                let mut lines = buf.lines();
+                                if lines.next() == Some(token.as_str()) {
+                                    let urls: Vec<String> = lines.map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+                                    if !urls.is_empty() {
+                                        if let Some(w) = app_ipc.get_window("main") {
+                                            let _ = w.unminimize();
+                                            let _ = w.show();
+                                            let _ = w.set_focus();
+                                        }
+                                        let _ = app_ipc.emit("external-open-urls", urls);
+                                    }
+                                }
+                            }
+                        }
+                    });
+                }
+            }
             let app_ms = app.handle().clone();
             std::thread::spawn(move || loop {
                 std::thread::sleep(std::time::Duration::from_secs(20));
@@ -2871,7 +3094,7 @@ pub fn run() {
             wipe_domain_cookies, clear_browser_data, get_site_icon,
             set_privacy_config, set_webview_hidden, open_path_in_explorer, get_downloads, clear_downloads_list, remove_download_item, install_cws_extension, get_extension_popup, open_extension_popup, close_extension_popup, open_tab_devtools, zapret_status, zapret_install, zapret_check_update, zapret_auto_select, zapret_set_exclude, zapret_get_exclude, zapret_test_watchdog, zapret_get_custom_domains, zapret_save_custom_domains, zapret_start, zapret_stop, confirm_download, cancel_download,
             layout::set_layout, layout::navigate_tab_webview, layout::split_drag, layout::overlay, detach_tab_to_window, drag_win, win_control, find_in_tab, set_memory_saver,
-            check_is_default_browser, set_as_default_browser,
+            check_is_default_browser, set_as_default_browser, take_pending_open_urls,
             close_tab_webview, webview_go_back,
             webview_go_forward, webview_reload, view::set_ui_zoom
         ])

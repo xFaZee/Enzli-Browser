@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
-  Bookmark, Blocks, Compass, Download, History, Settings
+  Bookmark, Blocks, Briefcase, Code2, Compass, Download, Film, Folder, Gamepad2, GraduationCap, Heart, History, LayoutGrid, Music, Settings, ShoppingBag
 } from 'lucide-react';
 
 export const NEWTAB = 'enzli://newtab';
@@ -236,5 +236,50 @@ export function ObsidianShard({ active }: { active: boolean }) {
     <EnzliShieldLogo className={`w-3.5 h-3.5 transition ${active ? 'text-(--a)' : 'text-zinc-400 opacity-75'}`} />
   );
 }
-export interface Tab { id: string; title: string; url: string; }
+export interface TabFolder {
+  id: string;
+  name: string;
+  color: string;
+  collapsed?: boolean;
+  icon?: string;
+}
+
+export const FOLDER_COLORS = [
+  { id: 'accent', hex: 'var(--a)', label: 'Акцент' },
+  { id: 'emerald', hex: '#10b981', label: 'Изумруд' },
+  { id: 'sky', hex: '#38bdf8', label: 'Небо' },
+  { id: 'amber', hex: '#f59e0b', label: 'Янтарь' },
+  { id: 'rose', hex: '#f43f5e', label: 'Роза' },
+  { id: 'violet', hex: '#a855f7', label: 'Фиолет' },
+];
+
+export interface Tab { id: string; title: string; url: string; folderId?: string; }
 export const isWeb = (u: string) => /^https?:\/\//i.test(u);
+export const FOLDER_ICON_LIST = [
+  { id: 'grid', label: 'Сетка сайтов', Icon: LayoutGrid },
+  { id: 'folder', label: 'Папка', Icon: Folder },
+  { id: 'film', label: 'Кино и видео', Icon: Film },
+  { id: 'work', label: 'Работа', Icon: Briefcase },
+  { id: 'game', label: 'Игры', Icon: Gamepad2 },
+  { id: 'music', label: 'Музыка', Icon: Music },
+  { id: 'study', label: 'Учёба', Icon: GraduationCap },
+  { id: 'code', label: 'Разработка', Icon: Code2 },
+  { id: 'shop', label: 'Покупки', Icon: ShoppingBag },
+  { id: 'fav', label: 'Важное', Icon: Heart },
+];
+
+export function renderFolderGlyph(iconId: string | undefined, color: string, folderTabs: Tab[]) {
+  const id = iconId || 'grid';
+  if (id === 'grid') {
+    return (
+      <div className="w-3.5 h-3.5 grid grid-cols-2 gap-[1px] rounded-[3px] overflow-hidden bg-black/40 p-[1px] shrink-0">
+        {folderTabs.slice(0, 4).map(ft => (
+          <Favicon key={ft.id} url={ft.url} className="w-full h-full" />
+        ))}
+      </div>
+    );
+  }
+  const found = FOLDER_ICON_LIST.find(x => x.id === id) || FOLDER_ICON_LIST[1];
+  const Ic = found.Icon;
+  return <Ic className="w-3.5 h-3.5 shrink-0" style={{ color }} />;
+}

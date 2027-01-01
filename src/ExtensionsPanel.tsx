@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { FolderOpen, Ghost, Mail, Play, Radar, RefreshCw, ShieldCheck, Sparkles, Square, Trash2 } from 'lucide-react';
+import { FolderOpen, Ghost, Mail, Play, Radar, RefreshCw, ShieldCheck, Sparkles, Trash2, PowerOff } from 'lucide-react';
 import { loadJson, saveJson } from './shared';
 
 export function ExtensionsPanel() {
@@ -290,7 +290,7 @@ export function ExtensionsPanel() {
                   }}
                   className={`h-8 px-3 rounded font-medium text-xs flex items-center gap-1.5 cursor-pointer ${ghost.enabled ? 'bg-red-500/20 text-red-300 border border-red-500/40' : 'bg-emerald-500 text-black'}`}
                 >
-                  {ghost.enabled ? <><Square className="w-3.5 h-3.5" /> Выключить</> : <><Play className="w-3.5 h-3.5" /> Включить</>}
+                  {ghost.enabled ? <><PowerOff className="w-3.5 h-3.5" /> Выключить</> : <><Play className="w-3.5 h-3.5" /> Включить</>}
                 </button>
                 <button
                   type="button"
@@ -428,7 +428,7 @@ export function ExtensionsPanel() {
                   }}
                   className={`h-8 px-3 rounded font-medium text-xs flex items-center gap-1.5 cursor-pointer ${shield.enabled ? 'bg-red-500/20 text-red-300 border border-red-500/40' : 'bg-emerald-500 text-black'}`}
                 >
-                  {shield.enabled ? <><Square className="w-3.5 h-3.5" /> Выключить</> : <><Play className="w-3.5 h-3.5" /> Включить</>}
+                  {shield.enabled ? <><PowerOff className="w-3.5 h-3.5" /> Выключить</> : <><Play className="w-3.5 h-3.5" /> Включить</>}
                 </button>
                 <button
                   type="button"
@@ -441,7 +441,7 @@ export function ExtensionsPanel() {
                   }}
                   className="h-8 px-3 rounded border border-zinc-700 hover:border-zinc-500 text-xs text-zinc-200 flex items-center gap-1.5 cursor-pointer"
                 >
-                  <RefreshCw className={`w-3.5 h-3.5 ${shieldBusy ? 'animate-spin' : ''}`} /> {shieldBusy ? (shieldProgress || 'Обновление Р±Р°Р·...') : 'Обновить uAssets'}
+                  <RefreshCw className={`w-3.5 h-3.5 ${shieldBusy ? 'animate-spin' : ''}`} /> {shieldBusy ? (shieldProgress || 'Обновление баз...') : 'Обновить uAssets'}
                 </button>
               </div>
             
@@ -541,11 +541,11 @@ export function ExtensionsPanel() {
                         <Play className="w-3.5 h-3.5" /> Включить
                       </button>
                     ) : (
-                      <button type="button" disabled={zapBusy} onClick={async () => { setZapBusy(true); try { await invoke('zapret_stop'); refreshZap(); } catch {} setZapBusy(false); }} className="h-8 px-3 rounded bg-red-500 text-white font-medium text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-40">
-                        <Square className="w-3.5 h-3.5" /> Остановить
+                      <button type="button" disabled={zapBusy} onClick={async () => { setZapBusy(true); try { await invoke('zapret_stop'); refreshZap(); } catch {} setZapBusy(false); }} className="h-8 px-3 rounded bg-red-500/15 hover:bg-red-500/25 border border-red-500/40 text-red-300 font-medium text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-40">
+                        <PowerOff className="w-3.5 h-3.5" /> Остановить
                       </button>
                     )}
-                    <button type="button" disabled={zapBusy} onClick={async () => { setZapBusy(true); setZapNote('РРґС‘С‚ обновление...'); try { await invoke('zapret_install'); localStorage.removeItem('enzli.zapret_update_state'); refreshZap(); } catch (e: any) { setZapNote(String(e)); } setZapBusy(false); }} className="h-8 px-2.5 rounded border border-zinc-700 hover:border-zinc-500 text-xs text-zinc-300 flex items-center gap-1.5 cursor-pointer disabled:opacity-40">
+                    <button type="button" disabled={zapBusy} onClick={async () => { setZapBusy(true); setZapNote('Идёт обновление...'); try { await invoke('zapret_install'); localStorage.removeItem('enzli.zapret_update_state'); refreshZap(); } catch (e: any) { setZapNote(String(e)); } setZapBusy(false); }} className="h-8 px-2.5 rounded border border-zinc-700 hover:border-zinc-500 text-xs text-zinc-300 flex items-center gap-1.5 cursor-pointer disabled:opacity-40">
                       <RefreshCw className="w-3.5 h-3.5" /> Обновить
                     </button>
                   </div>
