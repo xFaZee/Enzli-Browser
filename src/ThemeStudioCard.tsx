@@ -1,6 +1,6 @@
 ﻿import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import React from 'react';
-import { Copy, Download, Upload, X } from 'lucide-react';
+import { Palette, Copy, Download, Upload, X } from 'lucide-react';
 import {
   BUILTIN_THEMES, EnzliTheme, applyTheme, captureAppearanceSnapshot, getAllThemes,
   loadBuiltinOverrides, loadCustomThemes, resetBuiltinOverride, saveCustomThemes
@@ -105,10 +105,10 @@ export function ThemeStudioCard({
   return (
     <div className="p-4 rounded-lg bg-[#0c0c12] border border-zinc-800 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
+        <div className="flex items-center gap-2.5"><div className="w-7 h-7 rounded-lg bg-(--a)/15 border border-(--a)/40 flex items-center justify-center shrink-0"><Palette className="w-3.5 h-3.5 text-(--a)" /></div><div>
           <div className="text-xs font-semibold text-white">Готовые и пользовательские темы</div>
           <div className="text-[11px] text-zinc-400 mt-0.5">Полный скин: цвета, обои, шрифт, углы, стекло и меню</div>
-        </div>
+        </div></div>
         <div className="flex items-center gap-1.5 shrink-0">
           <button type="button" onClick={() => {
             if (studioOpen) {

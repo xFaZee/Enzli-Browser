@@ -1,3 +1,4 @@
+import { ShieldAlert } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 
@@ -131,6 +132,7 @@ export function PrivacyLeakTesterCard(props: LeakTesterProps) {
   };
   const cached = readCache();
   const [busy, setBusy] = useState(false);
+  const [expanded, setExpanded] = useState(true);
   const [tested, setTested] = useState<boolean>(() => Boolean(cached?.tested));
   const [extIp, setExtIp] = useState<string>(() => cached?.extIp || '—');
   const [rtcIps, setRtcIps] = useState<string[]>(() => Array.isArray(cached?.rtcIps) ? cached.rtcIps : []);
@@ -187,6 +189,7 @@ export function PrivacyLeakTesterCard(props: LeakTesterProps) {
       }));
     } catch {}
     setBusy(false);
+    setExpanded(true);
   };
 
   const leaked = tested && rtcIps.length > 0 && extIp !== '—' && extIp !== 'Не определён' && rtcIps.some(ip => ip !== extIp);

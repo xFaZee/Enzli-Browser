@@ -4,6 +4,7 @@ import { syncActiveTheme } from './themes';
 import { checkAppUpdate, subscribeUpdate, UpdateState } from './updater';
 import { CommandPalette } from './CommandPalette';
 import { loadHotkeys, matchesHotkey } from './hotkeysCfg';
+import { buildBypassString } from './vless';
 import React, { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { emit, listen } from '@tauri-apps/api/event';
@@ -12,7 +13,7 @@ import { Moon, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Copy, Home, Minus,
   Plus, RotateCw, Search, ArrowLeftRight, Columns2, Settings, Square, X } from 'lucide-react';
 import NewTabPage from './NewTabPage';
 import InternalPages, { pushHistory, updateHistoryTitle } from './InternalPages';
-import { BookmarksDropdown, BookmarksPanel, DownloadsPanel, ExtensionsPanelPopup, RightHeaderMenus, TabsPanelPopup } from './HeaderMenus';
+import { BookmarksDropdown, BookmarksPanel, DownloadsPanel, ExtensionsPanelPopup, RightHeaderMenus, TabsPanelPopup, VpnPanelPopup } from './HeaderMenus';
 import {
   NEWTAB, SETTINGS_URL, Favicon, ObsidianShard, Tab,
   formatDisplayUrl, isSearchInput, isWeb, loadJson, repairMojibake, saveJson, toUrl
@@ -181,6 +182,7 @@ function NativeHeaderPopup() {
   let body: React.ReactNode = null;
   if (st.mode === 'bm') body = <BookmarksPanel onClose={close} onOpenUrl={u => send('open', u)} />;
   else if (st.mode === 'dl') body = <DownloadsPanel onCloseAll={close} onOpenUrl={u => send('open', u)} />;
+  else if (st.mode === 'vpn') body = <VpnPanelPopup onCloseAll={close} onOpenUrl={u => send('open', u)} onSyncMain={() => send('vpn_sync')} />;
   else if (st.mode === 'ext') body = <ExtensionsPanelPopup activeUrl={st.activeUrl || (st.tabs?.find((t: any) => t.id === st.activeId)?.url) || ''} onCloseAll={close} onOpenUrl={u => send('open', u)} onSetExtPopup={n => send('ext_popup', n)} />;
   else if (st.mode === 'tabs') body = <TabsPanelPopup tabs={st.tabs || []} activeId={st.activeId || ''} onCloseAll={close} onAddTab={(u: string) => send('add_tab', u)} onSelectTab={(id: string) => send('select_tab', id)} onCloseTab={(id: string) => send('close_tab', id)} />;
   else if (st.mode === 'hints') {
@@ -225,7 +227,7 @@ export default function App() {
   const [focused, setFocused] = useState(false);
   const [hintIdx, setHintIdx] = useState(-1);
   const [hints, setHints] = useState<string[]>([]);
-  const [menu, setMenu] = useState<'' | 'bm' | 'dl' | 'ext' | 'tabs'>('');
+  const [menu, setMenu] = useState<'' | 'bm' | 'dl' | 'ext' | 'vpn' | 'tabs'>('');
   const [extPopupUrl, setExtPopupUrl] = useState<string | null>(null);
   const [extNotice, setExtNotice] = useState('');
   const [updState, setUpdState] = useState<UpdateState | null>(null);
@@ -582,7 +584,7 @@ export default function App() {
     if (!t) return;
     const h = (nav.current[id] ??= { back: [], fwd: [] });
     h.fwd = [];
-    if (url.startsWith('enzli://') && url !== t.url) h.back.push({ url: t.url, title: t.title });
+    if (url !== t.url && (t.url.startsWith('enzli://') || url.startsWith('enzli://'))) h.back.push({ url: t.url, title: t.title });
     put(id, { url, title: url === NEWTAB ? 'Новая вкладка' : url });
     if (isWeb(url)) {
       pushHistory('', url);
@@ -605,14 +607,20 @@ export default function App() {
     }
     openIn(act.id, raw);
   };
-  const step = (dir: 'back' | 'fwd') => {
-    const h = nav.current[act.id];
-    const snap = dir === 'fwd' || act.url.startsWith('enzli://') ? h?.[dir].pop() : undefined;
-    if (h && snap) {
+  const step = async (dir: 'back' | 'fwd') => {
+    const id = act.id;
+    const h = (nav.current[id] ??= { back: [], fwd: [] });
+    if (isWeb(act.url)) {
+      const moved = await invoke<boolean>(dir === 'back' ? 'webview_go_back' : 'webview_go_forward', { label: id }).catch(() => false);
+      if (moved) return;
+    }
+    const snap = h[dir].pop();
+    if (snap) {
       h[dir === 'back' ? 'fwd' : 'back'].push({ url: act.url, title: act.title });
-      put(act.id, snap);
-    } else {
-      invoke(dir === 'back' ? 'webview_go_back' : 'webview_go_forward', { label: act.id }).catch(() => {});
+      put(id, snap);
+      if (isWeb(snap.url)) {
+        invoke('navigate_tab_webview', { label: id, url: snap.url }).catch(() => {});
+      }
     }
   };
 
@@ -672,7 +680,30 @@ export default function App() {
   const menuRef = React.useRef('');
   menuRef.current = menu;
   const lastClosed = React.useRef<{ mode: string; at: number }>({ mode: '', at: 0 });
-  const openPopup = (mode: '' | 'bm' | 'dl' | 'ext' | 'tabs', rect?: DOMRect) => {
+  const [vpnVisible, setVpnVisible] = useState(() => {
+    try {
+      const s = JSON.parse(localStorage.getItem('enzli.vless_subs') || '[]');
+      const n = JSON.parse(localStorage.getItem('enzli.vless_nodes') || '[]');
+      return s.length > 0 || n.length > 0;
+    } catch { return false; }
+  });
+  const [vpnActive, setVpnActive] = useState(() => localStorage.getItem('enzli.proxy_on') === '1');
+  useEffect(() => {
+    const syncVpnBtn = () => {
+      try {
+        const s = JSON.parse(localStorage.getItem('enzli.vless_subs') || '[]');
+        const n = JSON.parse(localStorage.getItem('enzli.vless_nodes') || '[]');
+        setVpnVisible(s.length > 0 || n.length > 0);
+      } catch {}
+      invoke<any>('vless_status').then(st => { if (st) setVpnActive(Boolean(st.running)); }).catch(() => {});
+    };
+    syncVpnBtn();
+    window.addEventListener('enzli-vless-sync', syncVpnBtn);
+    const tid = setInterval(syncVpnBtn, 3000);
+    return () => { window.removeEventListener('enzli-vless-sync', syncVpnBtn); clearInterval(tid); };
+  }, []);
+
+  const openPopup = (mode: '' | 'bm' | 'dl' | 'ext' | 'vpn' | 'tabs', rect?: DOMRect) => {
     if (mode && lastClosed.current.mode === mode && Date.now() - lastClosed.current.at < 300) {
       lastClosed.current = { mode: '', at: 0 };
       return;
@@ -680,8 +711,8 @@ export default function App() {
     setMenu(mode);
     setFocused(false);
     if (!mode) { invoke('overlay', { label: 'header-popup', show: false, activate: false, x: 0, y: 0, w: 0, h: 0, data: null }).catch(() => {}); return; }
-    const w = mode === 'tabs' ? 270 : mode === 'ext' ? 300 : 330;
-    showPopup(mode, rect ? (mode === 'bm' ? rect.left : rect.right - w) : 12, (rect ? rect.bottom : 50) + 6, w, 360);
+    const w = mode === 'tabs' ? 270 : mode === 'ext' ? 300 : mode === 'vpn' ? 340 : 330;
+    showPopup(mode, rect ? (mode === 'bm' ? rect.left : rect.right - w) : 12, (rect ? rect.bottom : 50) + 6, w, mode === 'vpn' ? 420 : 360);
   };
 
   useEffect(() => {
@@ -924,7 +955,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => {
-              localStorage.setItem('enzli.settings_sec', 'startup');
+              localStorage.setItem('enzli.settings_sec', 'about');
               const ex = tabs.find(t => t.url === SETTINGS_URL);
               if (ex) { setActiveId(ex.id); setPane('l'); }
               else if (cur.url === NEWTAB) open(SETTINGS_URL);
@@ -945,10 +976,11 @@ export default function App() {
           <RightHeaderMenus
             dls={dls} setDls={setDls} exts={exts} tabs={tabs}
             activeId={activeId} showCountBtn={showCountBtn}
-            dlMenu={menu === 'dl'} extMenu={menu === 'ext'}
+            dlMenu={menu === 'dl'} extMenu={menu === 'ext'} vpnMenu={menu === 'vpn'} vpnVisible={vpnVisible} vpnActive={vpnActive}
             tabsMenu={menu === 'tabs'} extPopupUrl={extPopupUrl}
             onToggleDl={(r: DOMRect) => (menu === 'dl' ? openPopup('') : openPopup('dl', r))}
             onToggleExt={(r: DOMRect) => { if (extPopupUrl) { closeAllOverlays(); return; } setExts(loadJson('enzli.chrome_exts', [])); menu === 'ext' ? openPopup('') : openPopup('ext', r); }}
+            onToggleVpn={(r: DOMRect) => (menu === 'vpn' ? openPopup('') : openPopup('vpn', r))}
             onToggleTabs={(r: DOMRect) => (menu === 'tabs' ? openPopup('') : openPopup('tabs', r))}
             onCloseAll={closeAllOverlays} onOpenUrl={open}
             onAddTab={addTab} onSelectTab={setActiveId}

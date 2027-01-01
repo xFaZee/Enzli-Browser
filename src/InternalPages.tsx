@@ -1,9 +1,10 @@
+import { subscribeUpdate } from './updater';
 import { CloudVaultPanel } from './CloudVaultPanel';
 import React, { useEffect, useState } from 'react';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { ThemeCanvas } from './ThemeCanvas';
 import { getEffectiveDimming, loadWallpaperCfg } from './wallpaperCfg';
-import { Bookmark, Blocks, Download, Eye, FolderOpen, History, Home, Keyboard, Cloud, Search, Shield, Trash2 } from 'lucide-react';
+import { Info, Bookmark, Blocks, Download, Eye, FolderOpen, History, Home, Keyboard, Cloud, Search, Shield, Trash2 } from 'lucide-react';
 import { BOOKMARKS_URL, DOWNLOADS_URL, EXTENSIONS_URL, HISTORY_URL, Favicon, loadJson, saveJson } from './shared';
 import { ExtensionsPanel } from './ExtensionsPanel';
 import { SettingsPanel } from './SettingsPanel';
@@ -45,6 +46,9 @@ export default function InternalPages({ url, onOpen }: { url: string; onOpen: (u
   const [accentCol, setAccentCol] = useState(() => localStorage.getItem('enzli.accent') || '#7c3aed');
   const [bgAccentCol, setBgAccentCol] = useState(() => localStorage.getItem('enzli.bg_accent') || '');
   const [menuQuery, setMenuQuery] = useState('');
+  const [hasUpdate, setHasUpdate] = useState(false);
+  const [updVer, setUpdVer] = useState('');
+  useEffect(() => subscribeUpdate(u => { const avail = u.status === 'available' || u.status === 'downloading'; setHasUpdate(avail); if (u.version) setUpdVer(u.version); }), []);
   useEffect(() => {
     const onCh = () => { const nextSec = localStorage.getItem('enzli.settings_sec'); if (nextSec && nextSec !== sec) setSec(nextSec); setMenuCfg(loadSettingsMenuCfg()); setWpCfg(loadWallpaperCfg()); setAccentCol(localStorage.getItem('enzli.accent') || '#7c3aed'); setBgAccentCol(localStorage.getItem('enzli.bg_accent') || ''); };
     window.addEventListener('enzli-ui-change', onCh);
@@ -52,7 +56,7 @@ export default function InternalPages({ url, onOpen }: { url: string; onOpen: (u
   }, []);
 
   const iconMap: Record<string, any> = {
-    startup: Home, search: Search, privacy: Shield, cloud: Cloud, appearance: Eye, hotkeys: Keyboard,
+    about: Info, startup: Home, search: Search, privacy: Shield, cloud: Cloud, appearance: Eye, hotkeys: Keyboard,
     [DOWNLOADS_URL]: Download, [HISTORY_URL]: History, [BOOKMARKS_URL]: Bookmark, [EXTENSIONS_URL]: Blocks,
   };
 
@@ -104,7 +108,7 @@ export default function InternalPages({ url, onOpen }: { url: string; onOpen: (u
           </div>
         );
       })()}
-      <div className={`relative z-10 max-w-5xl mx-auto flex ${isTabs ? 'flex-col gap-5' : 'gap-6'}`}>
+      <div className={`relative z-10 max-w-6xl mx-auto flex ${isTabs ? 'flex-col gap-5' : 'gap-6'}`}>
         <aside className={navWrapCls}>
           {menuCfg.showHeader && !isMini && (
             <div className="text-xs font-semibold uppercase tracking-wider text-zinc-500 px-3 pb-1">Enzli Browser</div>
@@ -140,6 +144,33 @@ export default function InternalPages({ url, onOpen }: { url: string; onOpen: (u
                 </React.Fragment>
               );
             })}
+          </div>
+          <div className={isTabs ? 'flex items-center' : 'mt-auto pt-3 border-t border-zinc-800/60 w-full'}>
+            <button
+              type="button"
+              title="О браузере и обновления"
+              onClick={() => { setSec('about'); localStorage.setItem('enzli.settings_sec', 'about'); }}
+              className={`${isTabs ? '' : 'w-full'} flex items-center ${isMini ? 'justify-center px-2 py-2.5' : `gap-2.5 ${padCls}`} rounded-lg text-xs cursor-pointer transition-all ${
+                hasUpdate
+                  ? 'opacity-100 bg-emerald-500/15 border border-emerald-500/45 text-emerald-200 shadow-[0_0_16px_rgba(16,185,129,0.18)]'
+                  : sec === 'about'
+                    ? 'opacity-100 bg-[#161621] text-white border border-(--a)/45'
+                    : 'opacity-50 hover:opacity-95 text-zinc-400 hover:bg-zinc-900/70'
+              }`}
+            >
+              <div className="relative shrink-0">
+                <Info className={`w-3.5 h-3.5 ${hasUpdate ? 'text-emerald-400' : 'text-(--a)'}`} />
+                {hasUpdate && <span className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-emerald-400 animate-ping" />}
+              </div>
+              {!isMini && (
+                <span className="truncate flex-1 text-left">
+                  {hasUpdate ? `Обновление v${updVer}` : 'О браузере'}
+                </span>
+              )}
+              {!isMini && hasUpdate && (
+                <span className="px-1.5 py-0.5 rounded bg-emerald-500/25 text-[10px] font-semibold text-emerald-300 shrink-0">NEW</span>
+              )}
+            </button>
           </div>
         </aside>
 
@@ -205,7 +236,7 @@ export default function InternalPages({ url, onOpen }: { url: string; onOpen: (u
           {sec === EXTENSIONS_URL && <ExtensionsPanel />}
           {sec === 'cloud' && <CloudVaultPanel onOpen={onOpen} />}
           {sec === 'hotkeys' && <HotkeysSettingsCard />}
-          {(sec === 'startup' || sec === 'search' || sec === 'privacy' || sec === 'appearance') && <SettingsPanel sec={sec} onOpen={onOpen} />}
+          {(sec === 'about' || sec === 'startup' || sec === 'search' || sec === 'privacy' || sec === 'appearance') && <SettingsPanel sec={sec} onOpen={onOpen} />}
         </section>
       </div>
     </div>

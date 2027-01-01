@@ -1,9 +1,9 @@
 ﻿import React, { useState } from 'react';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
-import { Film, Image as ImageIcon, Pipette, Trash2, Upload } from 'lucide-react';
+import { ChevronDown, ChevronRight, Film, Image as ImageIcon, Pipette, Trash2, Upload } from 'lucide-react';
 import { WALLPAPER_PRESETS, WallpaperConfig, extractDominantHex, loadWallpaperCfg, saveWallpaperCfg } from './wallpaperCfg';
 
-export function WallpaperStudioCard({
+export const WallpaperStudioCard = React.memo(function WallpaperStudioCard({
   setMsg, setAccent
 }: {
   setMsg?: (m: string) => void;
@@ -11,6 +11,7 @@ export function WallpaperStudioCard({
 }) {
   const [cfg, setCfg] = useState<WallpaperConfig>(loadWallpaperCfg);
   const [busyAccent, setBusyAccent] = useState(false);
+  const [wpOpen, setWpOpen] = useState(() => localStorage.getItem('enzli.sec_wp_open') === '1');
   const [optsOpen, setOptsOpen] = useState(false);
   React.useEffect(() => {
     const onUi = () => setCfg(loadWallpaperCfg());
@@ -51,7 +52,7 @@ export function WallpaperStudioCard({
     <div className="p-4 rounded-lg bg-[#0c0c12] border border-zinc-800 space-y-3">
       <div className="flex items-center justify-between gap-2">
         <div>
-          <div className="text-xs font-semibold text-white">Обои и живые фоны</div>
+          <button type="button" onClick={() => { const n = !wpOpen; setWpOpen(n); localStorage.setItem('enzli.sec_wp_open', n ? '1' : '0'); }} className="text-xs font-semibold text-white hover:text-(--a) flex items-center gap-1.5 text-left cursor-pointer"><span>Обои и живые фоны</span>{wpOpen ? <ChevronDown className="w-3.5 h-3.5 text-zinc-400" /> : <ChevronRight className="w-3.5 h-3.5 text-(--a)" />}</button>
           <div className="text-[11px] text-zinc-400 mt-0.5">Встроенные шейдеры, анимированные фоны и свои фото / GIF / видео</div>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
@@ -66,6 +67,7 @@ export function WallpaperStudioCard({
         </div>
       </div>
 
+      {wpOpen && (<div className="space-y-3 pt-1 border-t border-zinc-800/70">
       {/* Пресеты обоев */}
       <div className="grid grid-cols-3 gap-2">
         {WALLPAPER_PRESETS.map(p => (
@@ -156,6 +158,7 @@ export function WallpaperStudioCard({
           </div>
         )}
       </div>
+      </div>)}
     </div>
   );
-}
+});

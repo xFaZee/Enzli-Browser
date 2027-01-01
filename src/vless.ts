@@ -6,6 +6,8 @@
   port: number;
   raw: string;
   ping?: number;
+  subId?: string;
+  subName?: string;
 }
 
 const b64Decode = (s: string): string => {
@@ -60,16 +62,224 @@ export function parseProxyLine(line: string): VlessNode | null {
   return null;
 }
 
-export function parseSubscriptionText(text: string): VlessNode[] {
-  const trimmed = text.trim();
-  const decoded = trimmed.includes('://') ? trimmed : b64Decode(trimmed);
-  return decoded
-    .split(/\r?\n/)
-    .map(parseProxyLine)
-    .filter((x): x is VlessNode => x !== null);
+export interface SavedSubscription {
+  id: string;
+  name: string;
+  url: string;
+  updatedAt: number;
+  userinfo?: string;
+  nodes: VlessNode[];
 }
 
-export function buildXrayConfig(node: VlessNode, socksPort = 10808): string {
+export function decodeProfileTitle(rawTitle: string): string {
+  const t = (rawTitle || '').trim();
+  if (!t) return '';
+  if (t.toLowerCase().startsWith('base64:')) {
+    return b64Decode(t.slice(7)).trim() || t;
+  }
+  return t;
+}
+
+export function normalizeSubscriptionInput(rawInput: string): { url?: string; inlineText?: string; hintName?: string; encryptedHapp?: boolean } {
+  let s = (rawInput || '').trim();
+  if (!s) return {};
+  const low = s.toLowerCase();
+
+  // happ://add/<url-or-base64> или happ://crypt/...
+  if (low.startsWith('happ://')) {
+    const rest = s.slice(7);
+    const slashIdx = rest.indexOf('/');
+    const action = (slashIdx >= 0 ? rest.slice(0, slashIdx) : rest).toLowerCase();
+    const payload = slashIdx >= 0 ? rest.slice(slashIdx + 1) : '';
+    const hashIdx = payload.indexOf('#');
+    const hintName = hashIdx >= 0 ? decodeURIComponent(payload.slice(hashIdx + 1)) : '';
+    const cleanPayload = hashIdx >= 0 ? payload.slice(0, hashIdx) : payload;
+    if (action === 'add' || action === 'sub' || action === 'import') {
+      const decUrl = decodeURIComponent(cleanPayload);
+      if (/^https?:\/\//i.test(decUrl)) return { url: decUrl, hintName };
+      const b64 = b64Decode(cleanPayload);
+      if (/^https?:\/\//i.test(b64.trim())) return { url: b64.trim(), hintName };
+      if (b64.includes('://') || b64.trim().startsWith('{') || b64.trim().startsWith('[')) {
+        return { inlineText: b64, hintName };
+      }
+    }
+    const urlMatch = s.match(/https?:\/\/[^\s#]+/i);
+    if (urlMatch) return { url: decodeURIComponent(urlMatch[0]), hintName };
+    if (action.startsWith('crypt')) return { encryptedHapp: true, hintName };
+    return { inlineText: s, hintName };
+  }
+
+  // Шифрованный контейнер подписки Happ (all1.all-wrap-01.<iv>.<cipher>.<sig>)
+  if (/^all\d+\.[a-z0-9-]+\.[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{20,}/i.test(s)) {
+    return { encryptedHapp: true };
+  }
+
+  // sub://<base64-url> или v2ray://... или clash://install-config?url=...
+  if (low.startsWith('sub://') || low.startsWith('v2ray://')) {
+    const body = s.slice(s.indexOf('://') + 3).split('#')[0];
+    const dec = b64Decode(body).trim();
+    if (/^https?:\/\//i.test(dec)) return { url: dec };
+    if (/^https?:\/\//i.test(body)) return { url: decodeURIComponent(body) };
+  }
+  if (low.startsWith('clash://') || low.startsWith('sing-box://') || low.startsWith('v2rayng://')) {
+    try {
+      const u = new URL(s.replace(/^[a-z0-9-]+:/i, 'http:'));
+      const targetUrl = u.searchParams.get('url');
+      if (targetUrl && /^https?:\/\//i.test(targetUrl)) {
+        return { url: targetUrl, hintName: u.searchParams.get('name') || '' };
+      }
+    } catch {}
+  }
+
+  if (/^https?:\/\//i.test(s)) {
+    const hashIdx = s.indexOf('#');
+    const hintName = hashIdx >= 0 ? decodeURIComponent(s.slice(hashIdx + 1)) : '';
+    return { url: hashIdx >= 0 ? s.slice(0, hashIdx) : s, hintName };
+  }
+
+  return { inlineText: s };
+}
+
+function xrayJsonOutboundToNode(cfgObj: any, fallbackName = ''): VlessNode | null {
+  try {
+    const outbounds = Array.isArray(cfgObj?.outbounds) ? cfgObj.outbounds : (cfgObj?.protocol ? [cfgObj] : []);
+    const ob = outbounds.find((o: any) => ['vless', 'vmess', 'trojan', 'shadowsocks'].includes(String(o?.protocol || '').toLowerCase()));
+    if (!ob) return null;
+    const protoRaw = String(ob.protocol).toLowerCase();
+    const proto: VlessNode['proto'] = protoRaw === 'shadowsocks' ? 'ss' : (protoRaw as any);
+    const remarks = String(cfgObj?.remarks || cfgObj?.ps || ob.tag || fallbackName || '').trim();
+    const stream = ob.streamSettings || {};
+    const net = String(stream.network || 'tcp');
+    const sec = String(stream.security || 'none');
+    const tlsObj = sec === 'reality' ? (stream.realitySettings || {}) : (stream.tlsSettings || {});
+    const sni = String(tlsObj.serverName || '');
+    const fp = String(tlsObj.fingerprint || 'chrome');
+    const pbk = String(tlsObj.publicKey || '');
+    const sid = String(tlsObj.shortId || '');
+    const spx = String(tlsObj.spiderX || '/');
+
+    let host = '';
+    let port = 443;
+    let raw = '';
+    const uid = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
+    if (proto === 'vless' || proto === 'trojan') {
+      const vnext = ob.settings?.vnext?.[0] || ob.settings?.servers?.[0];
+      if (!vnext?.address) return null;
+      host = String(vnext.address);
+      port = Number(vnext.port || 443);
+      const user = vnext.users?.[0] || {};
+      const secret = encodeURIComponent(String(user.id || vnext.password || ''));
+      const q = new URLSearchParams();
+      q.set('type', net);
+      q.set('security', sec);
+      if (sni) q.set('sni', sni);
+      if (fp) q.set('fp', fp);
+      if (pbk) q.set('pbk', pbk);
+      if (sid) q.set('sid', sid);
+      if (spx) q.set('spx', spx);
+      if (user.flow) q.set('flow', String(user.flow));
+      if (net === 'ws' && stream.wsSettings) {
+        if (stream.wsSettings.path) q.set('path', String(stream.wsSettings.path));
+        if (stream.wsSettings.headers?.Host) q.set('host', String(stream.wsSettings.headers.Host));
+      }
+      if (net === 'grpc' && stream.grpcSettings?.serviceName) {
+        q.set('serviceName', String(stream.grpcSettings.serviceName));
+      }
+      if ((net === 'xhttp' || net === 'splithttp') && (stream.xhttpSettings || stream.splithttpSettings)) {
+        const xh = stream.xhttpSettings || stream.splithttpSettings;
+        if (xh.path) q.set('path', String(xh.path));
+        if (xh.host) q.set('host', String(xh.host));
+        if (xh.mode) q.set('mode', String(xh.mode));
+      }
+      const name = remarks || `${host}:${port}`;
+      raw = `${proto}://${secret}@${host}:${port}?${q.toString()}#${encodeURIComponent(name)}`;
+      return { id: uid, proto, name, host, port, raw };
+    }
+
+    if (proto === 'vmess') {
+      const vnext = ob.settings?.vnext?.[0];
+      if (!vnext?.address) return null;
+      host = String(vnext.address);
+      port = Number(vnext.port || 443);
+      const user = vnext.users?.[0] || {};
+      const name = remarks || `${host}:${port}`;
+      const vmessObj = {
+        v: '2',
+        ps: name,
+        add: host,
+        port: String(port),
+        id: String(user.id || ''),
+        aid: String(user.alterId || 0),
+        scy: String(user.security || 'auto'),
+        net,
+        type: 'none',
+        host: stream.wsSettings?.headers?.Host || sni,
+        path: stream.wsSettings?.path || '/',
+        tls: sec === 'tls' ? 'tls' : '',
+        sni,
+        fp,
+      };
+      raw = 'vmess://' + btoa(unescape(encodeURIComponent(JSON.stringify(vmessObj))));
+      return { id: uid, proto: 'vmess', name, host, port, raw };
+    }
+
+    if (proto === 'ss') {
+      const srv = ob.settings?.servers?.[0];
+      if (!srv?.address) return null;
+      host = String(srv.address);
+      port = Number(srv.port || 8388);
+      const name = remarks || `${host}:${port}`;
+      const creds = btoa(`${srv.method || 'aes-256-gcm'}:${srv.password || ''}`);
+      raw = `ss://${creds}@${host}:${port}#${encodeURIComponent(name)}`;
+      return { id: uid, proto: 'ss', name, host, port, raw };
+    }
+  } catch {}
+  return null;
+}
+
+export function parseSubscriptionText(text: string, subMeta?: { id: string; name: string }): VlessNode[] {
+  const trimmed = (text || '').trim();
+  if (!trimmed) return [];
+  const decoded = (trimmed.includes('://') || trimmed.startsWith('{') || trimmed.startsWith('[')) ? trimmed : b64Decode(trimmed);
+  const clean = decoded.trim();
+  const out: VlessNode[] = [];
+
+  // Поддержка JSON-конфигов Happ / Xray (массив или одиночный объект с outbounds)
+  if (clean.startsWith('{') || clean.startsWith('[')) {
+    try {
+      const parsedJson = JSON.parse(clean);
+      const items = Array.isArray(parsedJson) ? parsedJson : [parsedJson];
+      for (const item of items) {
+        const node = xrayJsonOutboundToNode(item, subMeta?.name || '');
+        if (node) {
+          if (subMeta) { node.subId = subMeta.id; node.subName = subMeta.name; }
+          out.push(node);
+        }
+      }
+      if (out.length > 0) return out;
+    } catch {}
+  }
+
+  for (const line of decoded.split(/\r?\n/)) {
+    const node = parseProxyLine(line);
+    if (node) {
+      if (subMeta) { node.subId = subMeta.id; node.subName = subMeta.name; }
+      out.push(node);
+    }
+  }
+  return out;
+}
+
+export interface AppTunnelOpts {
+  httpPort?: number;
+  appMode?: 'all' | 'include' | 'exclude';
+  apps?: string[];
+  routeMode?: string;
+  customDomains?: string[];
+}
+
+export function buildXrayConfig(node: VlessNode, socksPort = 10808, opts?: AppTunnelOpts): string {
   let outbound: any = null;
 
   if (node.proto === 'vless' || node.proto === 'trojan') {
@@ -190,16 +400,39 @@ export function buildXrayConfig(node: VlessNode, socksPort = 10808): string {
     };
   }
 
+  const httpPort = opts?.httpPort ?? 10809;
+  const appMode = opts?.appMode || 'all';
+  const cleanApps = (opts?.apps || []).map(a => a.trim()).filter(Boolean);
+  const rules: any[] = [
+    { type: 'field', ip: ['geoip:private'], outboundTag: 'direct' },
+  ];
+
+  if (opts?.routeMode === 'ru') {
+    rules.push({ type: 'field', domain: ['domain:ru', 'domain:рф', 'domain:su'], outboundTag: 'direct' });
+  } else if (opts?.routeMode === 'selected') {
+    const doms = (opts?.customDomains || []).map(d => d.trim().replace(/^https?:\/\//i, '').split('/')[0]).filter(Boolean);
+    if (doms.length > 0) {
+      rules.push({ type: 'field', domain: doms, outboundTag: 'proxy' });
+    }
+  }
+
+  if (appMode === 'include' && cleanApps.length > 0) {
+    rules.push({ type: 'field', process: cleanApps, outboundTag: 'proxy' });
+    rules.push({ type: 'field', port: '0-65535', outboundTag: 'direct' });
+  } else if (appMode === 'exclude' && cleanApps.length > 0) {
+    rules.push({ type: 'field', process: cleanApps, outboundTag: 'direct' });
+  }
+
+  const mainOutbound = { ...outbound, tag: 'proxy' };
+
   return JSON.stringify({
     log: { loglevel: 'warning' },
-    inbounds: [{
-      tag: 'socks-in',
-      port: socksPort,
-      listen: '127.0.0.1',
-      protocol: 'socks',
-      settings: { auth: 'noauth', udp: true },
-    }],
-    outbounds: [outbound, { protocol: 'freedom', tag: 'direct' }],
+    inbounds: [
+      { tag: 'socks-in', port: socksPort, listen: '127.0.0.1', protocol: 'socks', settings: { auth: 'noauth', udp: true } },
+      { tag: 'http-in', port: httpPort, listen: '127.0.0.1', protocol: 'http', settings: { allowTransparent: false } },
+    ],
+    outbounds: [mainOutbound, { protocol: 'freedom', tag: 'direct' }],
+    routing: { domainStrategy: 'AsIs', rules },
   }, null, 2);
 }
 
@@ -223,4 +456,46 @@ export function buildBypassString(routeMode: string, customDomains: string[]): s
     return `<-loopback>;*;!${excl.replace(/;/g, ';!')}`;
   }
   return 'localhost;127.0.0.1;192.168.*;10.*';
+}
+
+
+let _nodesCache: { raw: string; list: VlessNode[] } | null = null;
+let _subsCache: { raw: string; list: SavedSubscription[] } | null = null;
+
+export function getCachedVlessNodes(): VlessNode[] {
+  const raw = localStorage.getItem('enzli.vless_nodes') || '[]';
+  if (_nodesCache && _nodesCache.raw === raw) return _nodesCache.list;
+  try {
+    const parsed = JSON.parse(raw);
+    const list = Array.isArray(parsed) ? parsed : [];
+    _nodesCache = { raw, list };
+    return list;
+  } catch {
+    return [];
+  }
+}
+
+export function setCachedVlessNodes(list: VlessNode[]) {
+  const raw = JSON.stringify(list);
+  _nodesCache = { raw, list };
+  localStorage.setItem('enzli.vless_nodes', raw);
+}
+
+export function getCachedVlessSubs(): SavedSubscription[] {
+  const raw = localStorage.getItem('enzli.vless_subs') || '[]';
+  if (_subsCache && _subsCache.raw === raw) return _subsCache.list;
+  try {
+    const parsed = JSON.parse(raw);
+    const list = Array.isArray(parsed) ? parsed : [];
+    _subsCache = { raw, list };
+    return list;
+  } catch {
+    return [];
+  }
+}
+
+export function setCachedVlessSubs(list: SavedSubscription[]) {
+  const raw = JSON.stringify(list);
+  _subsCache = { raw, list };
+  localStorage.setItem('enzli.vless_subs', raw);
 }

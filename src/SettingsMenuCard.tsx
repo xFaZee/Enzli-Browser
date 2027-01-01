@@ -1,9 +1,10 @@
 ﻿import React, { useState } from 'react';
-import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, Eye, EyeOff, RotateCcw } from 'lucide-react';
+import { SlidersHorizontal, ArrowDown, ArrowUp, ChevronDown, ChevronUp, Eye, EyeOff, RotateCcw, ChevronRight } from 'lucide-react';
 import { DEFAULT_MENU_CFG, DEFAULT_MENU_ITEMS, SettingsMenuConfig, loadSettingsMenuCfg, saveSettingsMenuCfg } from './settingsMenuCfg';
 
-export function SettingsMenuCard({ setMsg }: { setMsg?: (m: string) => void }) {
+export const SettingsMenuCard = React.memo(function SettingsMenuCard({ setMsg }: { setMsg?: (m: string) => void }) {
   const [cfg, setCfg] = useState<SettingsMenuConfig>(loadSettingsMenuCfg);
+  const [cardOpen, setCardOpen] = useState(() => localStorage.getItem('enzli.sec_menu_open') === '1');
   const [orderOpen, setOrderOpen] = useState(false);
   const [tuneOpen, setTuneOpen] = useState(false);
 
@@ -44,14 +45,15 @@ export function SettingsMenuCard({ setMsg }: { setMsg?: (m: string) => void }) {
   return (
     <div className="p-4 rounded-lg bg-[#0c0c12] border border-zinc-800 space-y-3">
       <div className="flex items-center justify-between">
-        <div>
-          <div className="text-xs font-semibold text-white">Меню настроек (Пресеты и кастомизация)</div>
+        <div className="flex items-center gap-2.5"><div className="w-7 h-7 rounded-lg bg-(--a)/15 border border-(--a)/40 flex items-center justify-center shrink-0"><SlidersHorizontal className="w-3.5 h-3.5 text-(--a)" /></div><div>
+          <button type="button" onClick={() => { const n = !cardOpen; setCardOpen(n); localStorage.setItem('enzli.sec_menu_open', n ? '1' : '0'); }} className="text-xs font-semibold text-white hover:text-(--a) flex items-center gap-1.5 text-left cursor-pointer"><span>Пресеты и кастомизация</span>{cardOpen ? <ChevronDown className="w-3.5 h-3.5 text-zinc-400" /> : <ChevronRight className="w-3.5 h-3.5 text-(--a)" />}</button>
           <div className="text-[11px] text-zinc-400 mt-0.5">Расположение, стиль выделения, поиск и порядок разделов</div>
-        </div>
+        </div></div>
         <button type="button" onClick={() => { setCfg({ ...DEFAULT_MENU_CFG }); saveSettingsMenuCfg({ ...DEFAULT_MENU_CFG }); setMsg?.('Меню сброшено'); }} className="h-7 px-2.5 rounded border border-zinc-800 hover:border-zinc-700 text-[11px] text-zinc-400 hover:text-white flex items-center gap-1 cursor-pointer" title="Сбросить настройки меню">
           <RotateCcw className="w-3 h-3" /> Сброс
         </button>
       </div>
+      {cardOpen && (<div className="space-y-3 pt-1 border-t border-zinc-800/70">
 
       {/* 4 пресета компоновки */}
       <div className="grid grid-cols-4 gap-2">
@@ -144,6 +146,7 @@ export function SettingsMenuCard({ setMsg }: { setMsg?: (m: string) => void }) {
           </div>
         )}
       </div>
+      </div>)}
     </div>
   );
-}
+});

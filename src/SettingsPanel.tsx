@@ -1,4 +1,5 @@
-import { Moon } from 'lucide-react';
+import { VlessServersSideCard } from './VlessServersSideCard';
+import { Moon, HardDrive, Rocket, Zap, ExternalLink, Sparkles, Fingerprint, ShieldCheck, UserCheck, Server, Shield, Lock, Activity, LayoutGrid, ChevronDown, ChevronRight } from 'lucide-react';
 import { exportProfileBackup, importProfileBackup } from './settingsStore';
 import React, { useEffect, useState } from 'react';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
@@ -162,6 +163,9 @@ export function SettingsPanel({ sec, onOpen }: { sec: string; onOpen?: (u: strin
   const [wipeOnTabClose, setWipeOnTabClose] = useState(() => localStorage.getItem('enzli.wipe_on_tab_close') === '1');
   const [wipeWhitelist, setWipeWhitelist] = useState(() => localStorage.getItem('enzli.wipe_whitelist') || '');
   const [fpDomains, setFpDomains] = useState(() => localStorage.getItem('enzli.fp_domains') || '');
+  const [netOpen, setNetOpen] = useState(() => localStorage.getItem('enzli.sec_net_open') === '1');
+  const [permOpen, setPermOpen] = useState(() => localStorage.getItem('enzli.sec_perm_open') === '1');
+  const [ntpOpen, setNtpOpen] = useState(() => localStorage.getItem('enzli.sec_ntp_open') === '1');
   const [stripUrlTrackers, setStripUrlTrackers] = useState(() => localStorage.getItem('enzli.strip_url_trackers') !== '0');
   const [accent, setAccent] = useState(() => localStorage.getItem('enzli.accent') || '#7c3aed');
   const [bg, setBg] = useState(() => localStorage.getItem('enzli.bg') || 'obsidian');
@@ -300,6 +304,22 @@ export function SettingsPanel({ sec, onOpen }: { sec: string; onOpen?: (u: strin
     setMsg('Сохранено');
   };
 
+  if (sec === 'about') {
+    return (
+      <AboutUpdateCard
+        onOpenUrl={onOpen}
+        onExportBackup={async () => {
+          const ok = await exportProfileBackup().catch(() => false);
+          if (ok) setMsg('Резервная копия настроек сохранена');
+        }}
+        onImportBackup={async () => {
+          const ok = await importProfileBackup().catch(() => false);
+          if (ok) setMsg('Настройки восстановлены из резервной копии');
+        }}
+      />
+    );
+  }
+
   if (sec === 'startup') {
     const zapAuto = localStorage.getItem('enzli.zapret_autostart') === '1';
     const saveUrls = (l: string[]) => { setStUrls(l); localStorage.setItem('enzli.startup_urls', JSON.stringify(l)); };
@@ -311,7 +331,7 @@ export function SettingsPanel({ sec, onOpen }: { sec: string; onOpen?: (u: strin
     return (
       <div className="space-y-3">
         <div className="p-4 rounded-lg bg-[#0c0c12] border border-zinc-800 space-y-3">
-          <div className="text-xs font-semibold text-white">Сценарий запуска браузера</div>
+          <div className="flex items-center gap-2.5"><div className="w-7 h-7 rounded-lg bg-(--a)/15 border border-(--a)/40 flex items-center justify-center shrink-0"><Rocket className="w-3.5 h-3.5 text-(--a)" /></div><div className="text-xs font-semibold text-white">Сценарий запуска браузера</div></div>
           <div className="flex items-center justify-between">
             <div><div className="text-xs font-medium text-white">Восстанавливать вкладки при запуске</div><div className="text-[11px] text-zinc-400 mt-0.5">Открывать предыдущую сессию при старте</div></div>
             <button type="button" onClick={() => { const n = !restore; setRestore(n); localStorage.setItem('enzli.restore', n ? '1' : '0'); }} className={`h-7 px-3 rounded text-xs font-medium cursor-pointer ${restore ? 'bg-(--a) text-black' : 'bg-zinc-800 text-zinc-300'}`}>{restore ? 'Вкл' : 'Выкл'}</button>
@@ -449,12 +469,11 @@ export function SettingsPanel({ sec, onOpen }: { sec: string; onOpen?: (u: strin
           )}
           {msg && <div className="text-[11px] text-(--a)">{msg}</div>}
         </div>
-        <AboutUpdateCard />
         <div className="p-4 rounded-lg bg-[#0c0c12] border border-zinc-800 flex flex-wrap items-center justify-between gap-3">
-          <div>
+          <div className="flex items-center gap-2.5"><div className="w-7 h-7 rounded-lg bg-(--a)/15 border border-(--a)/40 flex items-center justify-center shrink-0"><HardDrive className="w-3.5 h-3.5 text-(--a)" /></div><div>
             <div className="text-xs font-semibold text-white">Резервная копия и перенос настроек</div>
             <div className="text-[11px] text-zinc-400 mt-0.5">Все параметры автоматически дублируются в settings.json на диске</div>
-          </div>
+          </div></div>
           <div className="flex items-center gap-2">
             <button
               type="button"
@@ -526,7 +545,7 @@ export function SettingsPanel({ sec, onOpen }: { sec: string; onOpen?: (u: strin
       <div className="space-y-3">
         <div className="p-4 rounded-lg bg-[#0c0c12] border border-zinc-800 space-y-2.5">
           <div className="flex items-center justify-between">
-            <div className="text-xs font-semibold text-white">Быстрые пресеты поиска</div>
+            <div className="flex items-center gap-2.5"><div className="w-7 h-7 rounded-lg bg-(--a)/15 border border-(--a)/40 flex items-center justify-center shrink-0"><Zap className="w-3.5 h-3.5 text-(--a)" /></div><div className="text-xs font-semibold text-white">Быстрые пресеты поиска</div></div>
             <span className="text-[10px] text-zinc-500">Настройка в 1 клик</span>
           </div>
           <div className="grid grid-cols-3 gap-2">
@@ -605,7 +624,7 @@ export function SettingsPanel({ sec, onOpen }: { sec: string; onOpen?: (u: strin
           </div>
         </div>
         <div className="p-4 rounded-lg bg-[#0c0c12] border border-zinc-800 space-y-3">
-          <div className="text-xs font-semibold text-white">Поведение открытия результатов</div>
+          <div className="flex items-center gap-2.5"><div className="w-7 h-7 rounded-lg bg-(--a)/15 border border-(--a)/40 flex items-center justify-center shrink-0"><ExternalLink className="w-3.5 h-3.5 text-(--a)" /></div><div className="text-xs font-semibold text-white">Поведение открытия результатов</div></div>
           <div className="flex items-center justify-between">
             <div><div className="text-xs font-medium text-white">Открывать поиск из адресной строки в новой вкладке</div><div className="text-[11px] text-zinc-400 mt-0.5">Не перезаписывать открытый сайт при вводе поискового запроса</div></div>
             <button type="button" onClick={() => { const n = !searchNewTab; setSearchNewTab(n); localStorage.setItem('enzli.search_newtab', n ? '1' : '0'); window.dispatchEvent(new Event('enzli-ui-change')); }} className={`h-7 px-3 rounded text-xs font-medium cursor-pointer ${searchNewTab ? 'bg-(--a) text-black' : 'bg-zinc-800 text-zinc-300'}`}>{searchNewTab ? 'Вкл' : 'Выкл'}</button>
@@ -631,7 +650,7 @@ export function SettingsPanel({ sec, onOpen }: { sec: string; onOpen?: (u: strin
         </div>
 
         <div className="p-4 rounded-lg bg-[#0c0c12] border border-zinc-800 space-y-3">
-          <div className="text-xs font-semibold text-white">Умная адресная строка и приватность</div>
+          <div className="flex items-center gap-2.5"><div className="w-7 h-7 rounded-lg bg-(--a)/15 border border-(--a)/40 flex items-center justify-center shrink-0"><Sparkles className="w-3.5 h-3.5 text-(--a)" /></div><div className="text-xs font-semibold text-white">Умная адресная строка и приватность</div></div>
           {[
             { t: 'Поисковые подсказки', d: 'Автодополнение запросов при вводе в адресной строке', v: suggest, fn: () => { const n = !suggest; setSuggest(n); localStorage.setItem('enzli.suggest', n ? '1' : '0'); window.dispatchEvent(new Event('enzli-ui-change')); } },
             { t: 'Анонимные подсказки через DuckDuckGo', d: 'Не отправлять набираемый текст в Google или Яндекс до нажатия Enter', v: anonSuggest, fn: () => { const n = !anonSuggest; setAnonSuggest(n); localStorage.setItem('enzli.anon_suggest', n ? '1' : '0'); window.dispatchEvent(new Event('enzli-ui-change')); } },
@@ -648,10 +667,10 @@ export function SettingsPanel({ sec, onOpen }: { sec: string; onOpen?: (u: strin
 
         <div className="p-4 rounded-lg bg-[#0c0c12] border border-zinc-800 space-y-2.5">
           <div className="flex items-center justify-between">
-            <div>
+            <div className="flex items-center gap-2.5"><div className="w-7 h-7 rounded-lg bg-(--a)/15 border border-(--a)/40 flex items-center justify-center shrink-0"><Fingerprint className="w-3.5 h-3.5 text-(--a)" /></div><div>
               <div className="text-xs font-semibold text-white">Защита от утечки Canvas / WebRTC по доменам</div>
               <div className="text-[11px] text-zinc-400 mt-0.5">Точечный спуфинг Canvas, WebGL и принудительный WebRTC relay только для указанных сайтов</div>
-            </div>
+            </div></div>
             <button type="button" onClick={() => { localStorage.setItem('enzli.fp_domains', fpDomains); syncCfg({ fpDomains }); }} className="h-7 px-3 rounded bg-(--a) text-black font-medium text-xs cursor-pointer shrink-0">Применить</button>
           </div>
           <input value={fpDomains} onChange={e => setFpDomains(e.target.value)} placeholder="browserleaks.com, pixelscan.net, https://example.com" className="w-full h-8 px-2.5 rounded bg-[#14141c] border border-zinc-800 text-xs text-white outline-none focus:border-(--a)" />
@@ -693,11 +712,11 @@ export function SettingsPanel({ sec, onOpen }: { sec: string; onOpen?: (u: strin
     const curLvl = blockGeo && blockMedia && clearOnExit ? 'max' : referrer && httpsOnly && blockBeacon ? 'strong' : !referrer && !httpsOnly && !blockGeo ? 'basic' : '';
 
     return (
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
-        <div className="lg:col-span-2 space-y-3">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+        <div className="lg:col-span-7 space-y-3">
         <div className="p-4 rounded-lg bg-[#0c0c12] border border-zinc-800 space-y-2.5">
           <div className="flex items-center justify-between">
-            <div className="text-xs font-semibold text-white">Быстрые пресеты уровня защиты</div>
+            <div className="flex items-center gap-2.5"><div className="w-7 h-7 rounded-lg bg-(--a)/15 border border-(--a)/40 flex items-center justify-center shrink-0"><ShieldCheck className="w-3.5 h-3.5 text-(--a)" /></div><div className="text-xs font-semibold text-white">Быстрые пресеты уровня защиты</div></div>
             <span className="text-[10px] text-zinc-500">Настройка в 1 клик</span>
           </div>
           <div className="grid grid-cols-3 gap-2">
@@ -715,10 +734,10 @@ export function SettingsPanel({ sec, onOpen }: { sec: string; onOpen?: (u: strin
 
         <div className="p-4 rounded-lg bg-[#0c0c12] border border-zinc-800 space-y-2.5">
           <div className="flex items-center justify-between gap-2">
-            <div>
+            <div className="flex items-center gap-2.5"><div className="w-7 h-7 rounded-lg bg-(--a)/15 border border-(--a)/40 flex items-center justify-center shrink-0"><UserCheck className="w-3.5 h-3.5 text-(--a)" /></div><div>
               <div className="text-xs font-semibold text-white">Антибот-защита и маскировка браузера</div>
               <div className="text-[11px] text-zinc-400 mt-0.5">Нативная подмена User-Agent и Client Hints на уровне ядра без JS-хуков</div>
-            </div>
+            </div></div>
             <span className={`text-[10px] px-2 py-0.5 rounded border font-medium shrink-0 ${browserMask === 'enzli' ? 'border-amber-500/40 bg-amber-500/10 text-amber-300' : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'}`}>
               {browserMask === 'enzli' ? 'Нативный режим' : 'Stealth активен'}
             </span>
@@ -784,11 +803,10 @@ export function SettingsPanel({ sec, onOpen }: { sec: string; onOpen?: (u: strin
             </div>
           )}
         </div>
-
-        <ProxyVlessCard proxy={proxy} setProxy={setProxy} pUser={pUser} setPUser={setPUser} pPass={pPass} setPPass={setPPass} syncCfg={syncCfg} setMsg={setMsg} />
+<ProxyVlessCard proxy={proxy} setProxy={setProxy} pUser={pUser} setPUser={setPUser} pPass={pPass} setPPass={setPPass} syncCfg={syncCfg} setMsg={setMsg} />
 
         <div className="p-4 rounded-lg bg-[#0c0c12] border border-zinc-800 space-y-2.5">
-          <div className="text-xs font-semibold text-white">Шифрованный DNS (DNS-over-HTTPS)</div>
+          <div className="flex items-center gap-2.5"><div className="w-7 h-7 rounded-lg bg-(--a)/15 border border-(--a)/40 flex items-center justify-center shrink-0"><Server className="w-3.5 h-3.5 text-(--a)" /></div><div className="text-xs font-semibold text-white">Шифрованный DNS (DNS-over-HTTPS)</div></div>
           <div className="grid grid-cols-4 gap-2">
             {[
               { url: '', n: 'Выкл (Системный)' },
@@ -805,8 +823,27 @@ export function SettingsPanel({ sec, onOpen }: { sec: string; onOpen?: (u: strin
           </div>
         </div>
 
-        <div className="p-4 rounded-lg bg-[#0c0c12] border border-zinc-800 space-y-2">
-          <div className="text-xs font-semibold text-white">Сетевая защита и трекинг</div>
+        <div className="p-4 rounded-lg bg-[#0c0c12] border border-zinc-800 space-y-2.5">
+          <button
+            type="button"
+            onClick={() => { const n = !netOpen; setNetOpen(n); localStorage.setItem('enzli.sec_net_open', n ? '1' : '0'); }}
+            className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-7 h-7 rounded-lg bg-(--a)/15 border border-(--a)/40 flex items-center justify-center shrink-0"><Shield className="w-3.5 h-3.5 text-(--a)" /></div>
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-white">Сетевая защита и трекинг</div>
+                <div className="text-[11px] text-zinc-400">Трекеры, WebRTC, Referrer, HTTPS-Only, GPC и криптомайнеры</div>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-[10px] font-mono text-zinc-400">
+                {[trackers, webrtc, referrer, httpsOnly, block3pCookies, sendGpc, blockBeacon].filter(Boolean).length} / 7 вкл
+              </span>
+              {netOpen ? <ChevronDown className="w-4 h-4 text-zinc-400" /> : <ChevronRight className="w-4 h-4 text-(--a)" />}
+            </div>
+          </button>
+          {netOpen && (<div className="space-y-2 pt-1 border-t border-zinc-800/70">
           {[
             { t: 'Блокировка трекеров и cookie-окон', v: trackers, fn: () => setFlag('enzli.trackers', !trackers, setTrackers, { trackers: !trackers }) },
             { t: 'Защита от утечки IP через WebRTC', v: webrtc, fn: () => setFlag('enzli.webrtc', !webrtc, setWebrtc, { webrtc: !webrtc }) },
@@ -821,10 +858,30 @@ export function SettingsPanel({ sec, onOpen }: { sec: string; onOpen?: (u: strin
               <button type="button" onClick={item.fn} className={`h-7 px-3 rounded text-xs font-medium cursor-pointer ${item.v ? 'bg-(--a) text-black' : 'bg-zinc-800 text-zinc-300'}`}>{item.v ? 'Вкл' : 'Выкл'}</button>
             </div>
           ))}
+          </div>)}
         </div>
 
-        <div className="p-4 rounded-lg bg-[#0c0c12] border border-zinc-800 space-y-2">
-          <div className="text-xs font-semibold text-white">Разрешения сайтов, загрузки и очистка данных</div>
+        <div className="p-4 rounded-lg bg-[#0c0c12] border border-zinc-800 space-y-2.5">
+          <button
+            type="button"
+            onClick={() => { const n = !permOpen; setPermOpen(n); localStorage.setItem('enzli.sec_perm_open', n ? '1' : '0'); }}
+            className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-7 h-7 rounded-lg bg-(--a)/15 border border-(--a)/40 flex items-center justify-center shrink-0"><Lock className="w-3.5 h-3.5 text-(--a)" /></div>
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-white">Разрешения сайтов, загрузки и очистка данных</div>
+                <div className="text-[11px] text-zinc-400">Геолокация, камера, Push, автоочистка куки и белый список</div>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-[10px] font-mono text-zinc-400">
+                {[blockGeo, blockMedia, blockNotif, blockClip, warnDangerDl, wipeOnTabClose, clearOnExit].filter(Boolean).length} / 7 вкл
+              </span>
+              {permOpen ? <ChevronDown className="w-4 h-4 text-zinc-400" /> : <ChevronRight className="w-4 h-4 text-(--a)" />}
+            </div>
+          </button>
+          {permOpen && (<div className="space-y-2 pt-1 border-t border-zinc-800/70">
           {[
             { t: 'Блокировать запросы геолокации', v: blockGeo, fn: () => setFlag('enzli.block_geo', !blockGeo, setBlockGeo, { blockGeo: !blockGeo }) },
             { t: 'Запретить доступ к камере и микрофону', v: blockMedia, fn: () => setFlag('enzli.block_media', !blockMedia, setBlockMedia, { blockMedia: !blockMedia }) },
@@ -851,16 +908,17 @@ export function SettingsPanel({ sec, onOpen }: { sec: string; onOpen?: (u: strin
             <button type="button" onClick={async () => { localStorage.removeItem('enzli.history'); await invoke('clear_browser_data', { cookies: true, cache: true, passwords: false }).catch(() => {}); setMsg('История, куки и кэш очищены'); }} className="h-7 px-3 rounded border border-red-500/40 bg-red-500/15 hover:bg-red-500/25 text-red-300 text-xs font-medium cursor-pointer">Очистить данные сейчас</button>
           </div>
           {msg && <div className="text-[11px] text-(--a)">{msg}</div>}
+          </div>)}
         </div>
         </div>
 
-        <div className="space-y-3 lg:sticky lg:top-0">
+        <div className="lg:col-span-5 space-y-3">
+          <VlessServersSideCard />
           <PrivacyLeakTesterCard
             proxy={proxy} webrtc={webrtc} trackers={trackers} referrer={referrer} httpsOnly={httpsOnly}
             dohUrl={dohUrl} block3pCookies={block3pCookies} sendGpc={sendGpc} blockBeacon={blockBeacon}
             blockGeo={blockGeo} blockMedia={blockMedia} blockNotif={blockNotif} blockClip={blockClip}
-            browserMask={browserMask} fpDomains={fpDomains}
-          />
+            browserMask={browserMask} fpDomains={fpDomains} />
         </div>
       </div>
     );
@@ -875,7 +933,7 @@ export function SettingsPanel({ sec, onOpen }: { sec: string; onOpen?: (u: strin
       <div className="lg:col-span-2 space-y-3">
         {/* 1. Сводка состояния */}
         <div className="p-3.5 rounded-lg bg-[#0c0c12] border border-zinc-800 space-y-2">
-          <div className="flex items-center justify-between"><div className="text-xs font-semibold text-white">Сводка состояния Enzli Browser</div><span className="text-[10px] text-(--a) font-mono">● LIVE</span></div>
+          <div className="flex items-center justify-between"><div className="flex items-center gap-2.5"><div className="w-7 h-7 rounded-lg bg-(--a)/15 border border-(--a)/40 flex items-center justify-center shrink-0"><Activity className="w-3.5 h-3.5 text-(--a)" /></div><div className="text-xs font-semibold text-white">Сводка состояния Enzli Browser</div></div><span className="text-[10px] text-(--a) font-mono">● LIVE</span></div>
           <div className="grid grid-cols-4 gap-2">
             <div className="p-2 rounded bg-[#08080c] border border-zinc-800"><div className="text-[10px] text-zinc-500">Память WebView2</div><div className="text-xs font-mono font-semibold text-white mt-0.5">{stats.wvMb} МБ</div></div>
             <div className="p-2 rounded bg-[#08080c] border border-zinc-800"><div className="text-[10px] text-zinc-500">Активные вкладки</div><div className="text-xs font-mono font-semibold text-white mt-0.5">{stats.act} / {stats.tot}</div></div>
@@ -905,10 +963,10 @@ export function SettingsPanel({ sec, onOpen }: { sec: string; onOpen?: (u: strin
         {/* 5. Стартовая страница, панель и шрифт */}
         <div className="p-4 rounded-lg bg-[#0c0c12] border border-zinc-800 space-y-3">
           <div className="flex items-center justify-between gap-2">
-            <div>
-              <div className="text-xs font-semibold text-white">Стартовая страница и виджеты</div>
+            <div className="flex items-center gap-2.5"><div className="w-7 h-7 rounded-lg bg-(--a)/15 border border-(--a)/40 flex items-center justify-center shrink-0"><LayoutGrid className="w-3.5 h-3.5 text-(--a)" /></div><div>
+              <button type="button" onClick={() => { const n = !ntpOpen; setNtpOpen(n); localStorage.setItem('enzli.sec_ntp_open', n ? '1' : '0'); }} className="text-xs font-semibold text-white hover:text-(--a) flex items-center gap-1.5 text-left cursor-pointer"><span>Стартовая страница и виджеты</span>{ntpOpen ? <ChevronDown className="w-3.5 h-3.5 text-zinc-400" /> : <ChevronRight className="w-3.5 h-3.5 text-(--a)" />}</button>
               <div className="text-[11px] text-zinc-400 mt-0.5">Видимость блоков и свободная расстановка сетки на enzli://newtab</div>
-            </div>
+            </div></div>
             <button
               type="button"
               onClick={() => { localStorage.setItem('enzli.open_edit', '1'); window.dispatchEvent(new Event('enzli-ui-change')); onOpen?.('enzli://newtab'); }}
@@ -917,6 +975,7 @@ export function SettingsPanel({ sec, onOpen }: { sec: string; onOpen?: (u: strin
               Сетка и стили
             </button>
           </div>
+          {ntpOpen && (<div className="space-y-3 pt-1 border-t border-zinc-800/70">
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             {[{ k: 'enzli.ntp_clock', label: 'Часы' }, { k: 'enzli.ntp_search', label: 'Поиск' }, { k: 'enzli.ntp_stats', label: 'CPU / ОЗУ' }, { k: 'enzli.ntp_tiles', label: 'Плитки' }].map(w => {
               const on = localStorage.getItem(w.k) !== '0';
@@ -935,6 +994,7 @@ export function SettingsPanel({ sec, onOpen }: { sec: string; onOpen?: (u: strin
               ))}
             </div>
           </div>
+          </div>)}
         </div>
       </div>
 

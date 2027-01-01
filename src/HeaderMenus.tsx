@@ -3,13 +3,14 @@ import React, { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import {
-  Bookmark, ChevronDown, ChevronRight, Download,
+  Bookmark, ChevronDown, ChevronRight, Download, Globe2, Play, Power, Search,
   Folder, FolderPlus, Puzzle, X
 } from 'lucide-react';
 import {
-  BOOKMARKS_URL, DOWNLOADS_URL, EXTENSIONS_URL,
+  BOOKMARKS_URL, DOWNLOADS_URL, EXTENSIONS_URL, SETTINGS_URL,
   NEWTAB, Favicon, Tab, loadJson, saveJson
 } from './shared';
+import { SavedSubscription, VlessNode, buildBypassString, buildXrayConfig } from './vless';
 
 const fmtB = (b: number) => {
   if (!b || b <= 0) return '';
@@ -454,13 +455,195 @@ export function TabsPanelPopup({ tabs, activeId, onCloseAll, onAddTab, onSelectT
   );
 }
 
-export function RightHeaderMenus({ dls, tabs, showCountBtn, dlMenu, extMenu, tabsMenu, extPopupUrl, onToggleDl, onToggleExt, onToggleTabs }: any) {
+export function VpnPanelPopup({ onCloseAll, onOpenUrl, onSyncMain }: { onCloseAll: () => void; onOpenUrl: (u: string) => void; onSyncMain: () => void }) {
+  const [nodes, setNodes] = useState<VlessNode[]>(() => {
+    try { return JSON.parse(localStorage.getItem('enzli.vless_nodes') || '[]'); } catch { return []; }
+  });
+  const [subs, setSubs] = useState<SavedSubscription[]>(() => {
+    try { return JSON.parse(localStorage.getItem('enzli.vless_subs') || '[]'); } catch { return []; }
+  });
+  const [activeId, setActiveId] = useState(() => localStorage.getItem('enzli.vless_active_id') || '');
+  const [running, setRunning] = useState(false);
+  const [subFilter, setSubFilter] = useState('all');
+  const [q, setQ] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const reload = () => {
+    try { setNodes(JSON.parse(localStorage.getItem('enzli.vless_nodes') || '[]')); } catch {}
+    try { setSubs(JSON.parse(localStorage.getItem('enzli.vless_subs') || '[]')); } catch {}
+    setActiveId(localStorage.getItem('enzli.vless_active_id') || '');
+    invoke<any>('vless_status').then(s => { if (s) setRunning(Boolean(s.running)); }).catch(() => {});
+  };
+
+  useEffect(() => {
+    reload();
+    const un = listen('overlay-header-popup', reload);
+    return () => { un.then(f => f()); };
+  }, []);
+
+  const connectNode = async (node: VlessNode) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const appMode = (localStorage.getItem('enzli.vpn_app_mode') as any) || 'all';
+      const apps = (() => { try { return JSON.parse(localStorage.getItem('enzli.vpn_apps') || '[]'); } catch { return []; } })();
+      const routeMode = localStorage.getItem('enzli.route_mode') || 'ru';
+      const customDomains = (() => { try { return JSON.parse(localStorage.getItem('enzli.route_domains') || '[]'); } catch { return []; } })();
+      const cfgJson = buildXrayConfig(node, 10808, { httpPort: 10809, appMode, apps, routeMode, customDomains });
+      await invoke('vless_start', { configJson: cfgJson, name: node.name });
+      localStorage.setItem('enzli.vless_active_id', node.id);
+      localStorage.setItem('enzli.proxy_on', '1');
+      localStorage.setItem('enzli.proxy_tab', 'vless');
+      setActiveId(node.id);
+      setRunning(true);
+      if (localStorage.getItem('enzli.vpn_system_wide') === '1') {
+        await invoke('set_system_vpn_proxy', { enabled: true, httpPort: 10809, bypass: buildBypassString(routeMode, customDomains) }).catch(() => {});
+      }
+      onSyncMain();
+    } catch {}
+    setBusy(false);
+  };
+
+  const stopVpn = async () => {
+    if (busy) return;
+    setBusy(true);
+    await invoke('vless_stop').catch(() => {});
+    localStorage.setItem('enzli.proxy_on', '0');
+    setRunning(false);
+    onSyncMain();
+    setBusy(false);
+  };
+
+  const filtered = nodes
+    .filter(n => (subFilter === 'all' ? true : n.subId === subFilter))
+    .filter(n => !q.trim() || n.name.toLowerCase().includes(q.trim().toLowerCase()) || n.host.toLowerCase().includes(q.trim().toLowerCase()))
+    .slice(0, 45);
+
+  const curNode = nodes.find(x => x.id === activeId);
+  return (
+    <div className="enzli-pop-in w-full h-full rounded-xl bg-[#0d0d13] border border-(--a)/45 shadow-[0_14px_38px_rgba(0,0,0,0.75),0_0_22px_color-mix(in_srgb,var(--a)_20%,transparent)] overflow-hidden flex flex-col">
+      <div className="px-3 py-2 border-b border-zinc-800/80 flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <Globe2 className="w-3.5 h-3.5 text-(--a) shrink-0" />
+          <span className="text-[11px] font-semibold text-zinc-100 truncate">VPN Туннель</span>
+          <span className={`px-1.5 py-0.5 rounded text-[9.5px] font-medium ${running ? 'bg-emerald-500/20 text-emerald-300' : 'bg-zinc-800 text-zinc-400'}`}>
+            {running ? 'Вкл' : 'Выкл'}
+          </span>
+        </div>
+        <div className="flex items-center gap-1 shrink-0">
+          {running ? (
+            <button type="button" disabled={busy} onClick={stopVpn} className="h-6 px-2 rounded bg-red-500/20 border border-red-500/40 text-[10px] text-red-300 flex items-center gap-1 cursor-pointer">
+              <Power className="w-2.5 h-2.5" /> Стоп
+            </button>
+          ) : curNode ? (
+            <button type="button" disabled={busy} onClick={() => connectNode(curNode)} className="h-6 px-2 rounded bg-(--a) text-black font-semibold text-[10px] flex items-center gap-1 cursor-pointer">
+              <Play className="w-2.5 h-2.5" /> Вкл
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={() => { localStorage.setItem('enzli.settings_sec', 'privacy'); onCloseAll(); onOpenUrl(SETTINGS_URL); }}
+            className="h-6 px-2 rounded border border-zinc-800 text-[10px] text-zinc-400 hover:text-white cursor-pointer"
+          >
+            Настройки
+          </button>
+        </div>
+      </div>
+
+      {curNode && (
+        <div className="px-3 py-1.5 bg-(--a)/12 border-b border-(--a)/30 flex items-center justify-between gap-2 shrink-0">
+          <div className="min-w-0">
+            <div className="text-[9.5px] uppercase tracking-wider text-(--a) font-semibold">{running ? '● Активный сервер' : '○ Выбранный сервер'}</div>
+            <div className="text-[11px] font-medium text-white truncate">{curNode.name}</div>
+          </div>
+          <span className="text-[9.5px] font-mono text-zinc-400 uppercase shrink-0">{curNode.proto}</span>
+        </div>
+      )}
+
+      <div className="p-2 border-b border-zinc-800/70 space-y-1.5 shrink-0">
+        {subs.length > 0 && (
+          <div className="flex flex-wrap gap-1">
+            <button
+              type="button"
+              onClick={() => setSubFilter('all')}
+              className={`h-5 px-2 rounded text-[10px] cursor-pointer ${subFilter === 'all' ? 'bg-(--a) text-black font-semibold' : 'bg-zinc-900 text-zinc-400 hover:text-zinc-200'}`}
+            >
+              Все ({nodes.length})
+            </button>
+            {subs.map(s => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => setSubFilter(s.id)}
+                className={`h-5 px-2 rounded text-[10px] max-w-[120px] truncate cursor-pointer ${subFilter === s.id ? 'bg-(--a) text-black font-semibold' : 'bg-zinc-900 text-zinc-300 hover:text-white'}`}
+              >
+                {s.name}
+              </button>
+            ))}
+          </div>
+        )}
+        <div className="relative">
+          <Search className="w-3 h-3 text-zinc-500 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            value={q}
+            onChange={e => setQ(e.target.value)}
+            placeholder="Поиск сервера или страны..."
+            className="w-full h-6.5 pl-6.5 pr-2 rounded bg-[#08080c] border border-zinc-800 focus:border-(--a) text-[11px] text-zinc-100 outline-none"
+          />
+        </div>
+      </div>
+
+      <div className="flex-1 overflow-y-auto divide-y divide-zinc-800/50">
+        {filtered.map(n => {
+          const isSel = activeId === n.id;
+          const isAct = running && isSel;
+          return (
+            <button
+              key={n.id}
+              type="button"
+              disabled={busy}
+              onClick={() => connectNode(n)}
+              className={`w-full px-3 py-2 flex items-center justify-between gap-2 text-left cursor-pointer transition ${isSel ? 'bg-(--a)/15 text-white' : 'hover:bg-zinc-900/80 text-zinc-300'}`}
+            >
+              <div className="min-w-0 flex-1">
+                <div className="text-[11px] font-medium truncate">{n.name}</div>
+                <div className="text-[9.5px] text-zinc-500 truncate uppercase">{n.proto} · {n.host}:{n.port}</div>
+              </div>
+              {typeof n.ping === 'number' && n.ping > 0 && (
+                <span className="text-[9.5px] font-mono text-emerald-400 shrink-0">{n.ping}ms</span>
+              )}
+              <span className={`px-2 py-0.5 rounded text-[10px] font-semibold shrink-0 ${isAct ? 'bg-emerald-400 text-black' : isSel ? 'bg-(--a)/30 border border-(--a) text-white' : 'bg-(--a) text-black'}`}>
+                {isAct ? 'Вкл' : isSel ? 'Выбрано' : 'Выбрать'}
+              </span>
+            </button>
+          );
+        })}
+        {filtered.length === 0 && (
+          <div className="px-3 py-6 text-center text-[11px] text-zinc-500">Серверы не найдены</div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function RightHeaderMenus({ dls, tabs, showCountBtn, dlMenu, extMenu, vpnMenu, vpnVisible, vpnActive, tabsMenu, extPopupUrl, onToggleDl, onToggleExt, onToggleVpn, onToggleTabs }: any) {
   return (
     <>
       <button type="button" onClick={e => onToggleDl(e.currentTarget.getBoundingClientRect())} title="Загрузки" className={`w-7 h-7 rounded flex items-center justify-center relative cursor-pointer ${dlMenu ? 'bg-(--a)/20 text-white border border-(--a)/60' : 'text-zinc-400 hover:bg-zinc-800/80 hover:text-white'}`}>
         <Download className="w-3.5 h-3.5" />
         {dls.some((d: any) => d.status === 'loading') && <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-(--a) animate-ping" />}
       </button>
+      {vpnVisible && (
+        <button
+          type="button"
+          onClick={e => onToggleVpn(e.currentTarget.getBoundingClientRect())}
+          title={vpnActive ? 'VPN Туннель активен · Выбрать сервер' : 'VPN Туннель · Выбрать сервер'}
+          className={`w-7 h-7 rounded flex items-center justify-center relative cursor-pointer ${vpnMenu ? 'bg-(--a)/20 text-white border border-(--a)/60' : vpnActive ? 'bg-(--a)/15 text-(--a) border border-(--a)/45 hover:bg-(--a)/25' : 'text-zinc-400 hover:bg-zinc-800/80 hover:text-white'}`}
+        >
+          <Globe2 className="w-3.5 h-3.5" />
+          {vpnActive && <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-400" />}
+        </button>
+      )}
       <button type="button" onClick={e => onToggleExt(e.currentTarget.getBoundingClientRect())} title="Расширения" className={`w-7 h-7 rounded flex items-center justify-center cursor-pointer ${extMenu || extPopupUrl ? 'bg-(--a)/20 text-white border border-(--a)/60' : 'text-zinc-400 hover:bg-zinc-800/80 hover:text-white'}`}>
         <Puzzle className="w-3.5 h-3.5" />
       </button>

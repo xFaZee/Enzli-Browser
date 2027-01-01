@@ -1,7 +1,7 @@
 ﻿import React, { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { Activity, ClipboardPaste, Download, Play, Plus, RefreshCw, Square, Trash2 } from 'lucide-react';
-import { VlessNode, buildBypassString, buildXrayConfig, parseSubscriptionText } from './vless';
+import { Network, Activity, ChevronDown, ChevronRight, ClipboardPaste, Download, FolderCheck, Play, Plus, RefreshCw, Search, Square, Trash2, X } from 'lucide-react';
+import { SavedSubscription, VlessNode, buildBypassString, buildXrayConfig, decodeProfileTitle, getCachedVlessNodes, getCachedVlessSubs, normalizeSubscriptionInput, parseSubscriptionText, setCachedVlessNodes, setCachedVlessSubs } from './vless';
 
 export function ProxyVlessCard({
   proxy, setProxy, pUser, setPUser, pPass, setPPass, syncCfg, setMsg
@@ -17,9 +17,16 @@ export function ProxyVlessCard({
   const [routeMode, setRouteMode] = useState<'ru' | 'global' | 'selected'>(() => (localStorage.getItem('enzli.route_mode') as any) || 'ru');
   const [customDomains, setCustomDomains] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem('enzli.route_domains') || '[]'); } catch { return []; } });
   const [newDomain, setNewDomain] = useState('');
-  const [nodes, setNodes] = useState<VlessNode[]>(() => { try { return JSON.parse(localStorage.getItem('enzli.vless_nodes') || '[]'); } catch { return []; } });
+  const [nodes, setNodes] = useState<VlessNode[]>(getCachedVlessNodes);
   const [activeNodeId, setActiveNodeId] = useState(() => localStorage.getItem('enzli.vless_active_id') || '');
-  const [subUrl, setSubUrl] = useState(() => localStorage.getItem('enzli.vless_sub') || '');
+  const [subUrl, setSubUrl] = useState('');
+  const [subs, setSubs] = useState<SavedSubscription[]>(getCachedVlessSubs);
+  const [activeSubId, setActiveSubId] = useState<string>('all');
+  const [nodeSearch, setNodeSearch] = useState('');
+  const saveSubs = (nextSubs: SavedSubscription[]) => {
+    setSubs(nextSubs);
+    setCachedVlessSubs(nextSubs); window.dispatchEvent(new Event('enzli-vless-sync'));
+  };
   const [xray, setXray] = useState<{ installed: boolean; running: boolean; version: string; active_name: string }>({ installed: false, running: false, version: '', active_name: '' });
   const [xrayNote, setXrayNote] = useState('');
   const [xrayOutdated, setXrayOutdated] = useState(false);
@@ -27,27 +34,76 @@ export function ProxyVlessCard({
   const [autoGhostGeo, setAutoGhostGeo] = useState(() => localStorage.getItem('enzli.ghost_auto_geo') !== '0');
   const [syncedGeoLabel, setSyncedGeoLabel] = useState('');
   const [busy, setBusy] = useState(false);
+  const [openBody, setOpenBody] = useState(() => localStorage.getItem('enzli.sec_vless_open') !== '0');
+  const [systemWide, setSystemWide] = useState(() => localStorage.getItem('enzli.vpn_system_wide') === '1');
+  const [appMode, setAppMode] = useState<'all' | 'include' | 'exclude'>(() => (localStorage.getItem('enzli.vpn_app_mode') as any) || 'all');
+  const [tunnelApps, setTunnelApps] = useState<string[]>(() => {
+    try { return JSON.parse(localStorage.getItem('enzli.vpn_apps') || '[]'); } catch { return []; }
+  });
+  const [newAppExe, setNewAppExe] = useState('');
+  const [runningApps, setRunningApps] = useState<string[]>([]);
+  const [showRunningPicker, setShowRunningPicker] = useState(false);
 
-  const refreshXray = () => {
+  const syncSystemProxy = async (enable: boolean, rMode = routeMode, cDoms = customDomains) => {
+    const bypass = buildBypassString(rMode, cDoms);
+    await invoke('set_system_vpn_proxy', { enabled: enable, httpPort: 10809, bypass }).catch(() => {});
+  };
+
+  const refreshXray = (forceCheck = false) => {
     invoke<any>('vless_status').then(s => {
       if (!s) return;
       setXray(s);
-      if (s.installed) {
-        invoke<any>('vless_check_update').then(u => {
-          if (!u) return;
-          setXrayOutdated(Boolean(u.outdated));
-          if (u.outdated) setXrayNote(`Доступно обновление: ${u.remote}`);
-          else if (u.remote) setXrayNote(`Актуальная версия (${u.remote})`);
-          else if (s.version) setXrayNote('Актуальная версия');
-        }).catch(() => {});
-      } else {
+      if (!s.installed) {
         setXrayNote('');
         setXrayOutdated(false);
+        return;
       }
+      const cacheRaw = sessionStorage.getItem('enzli.xray_upd_cache');
+      if (!forceCheck && cacheRaw) {
+        try {
+          const c = JSON.parse(cacheRaw);
+          if (Date.now() - c.ts < 600_000) {
+            setXrayOutdated(Boolean(c.outdated));
+            setXrayNote(String(c.note || ''));
+            return;
+          }
+        } catch {}
+      }
+      invoke<any>('vless_check_update').then(u => {
+        if (!u) return;
+        const out = Boolean(u.outdated);
+        const note = out ? `Доступно обновление: ${u.remote}` : u.remote ? `Актуальная версия (${u.remote})` : s.version ? 'Актуальная версия' : '';
+        setXrayOutdated(out);
+        setXrayNote(note);
+        sessionStorage.setItem('enzli.xray_upd_cache', JSON.stringify({ ts: Date.now(), outdated: out, note }));
+      }).catch(() => {});
     }).catch(() => {});
   };
-  useEffect(() => { refreshXray(); }, []);
-  const saveNodes = (list: VlessNode[]) => { setNodes(list); localStorage.setItem('enzli.vless_nodes', JSON.stringify(list)); };
+  const routeRef = React.useRef({ routeMode, customDomains });
+  routeRef.current = { routeMode, customDomains };
+  useEffect(() => {
+    refreshXray(false);
+    const onSel = (e: any) => { if (e?.detail) startNode(e.detail); };
+    const onStop = async () => {
+      await invoke('vless_stop').catch(() => {});
+      refreshXray(false);
+      setProxyOn(false);
+      localStorage.setItem('enzli.proxy_on', '0');
+      await applyRouting(false, 'vless', routeRef.current.routeMode, routeRef.current.customDomains);
+      setMsg('Xray остановлен');
+      window.dispatchEvent(new Event('enzli-vless-sync'));
+    };
+    window.addEventListener('enzli-vless-select', onSel);
+    const onRefSub = (e: any) => { if (e?.detail?.url) importSubscriptionInput(e.detail.url, e.detail.id); };
+    window.addEventListener('enzli-vless-stop', onStop);
+    window.addEventListener('enzli-vless-refresh-sub', onRefSub);
+    return () => {
+      window.removeEventListener('enzli-vless-select', onSel);
+      window.removeEventListener('enzli-vless-stop', onStop);
+      window.removeEventListener('enzli-vless-refresh-sub', onRefSub);
+    };
+  }, []);
+  const saveNodes = (list: VlessNode[]) => { setNodes(list); setCachedVlessNodes(list); };
 
   const applyRouting = async (on: boolean, t: 'vless' | 'socks', rm: 'ru' | 'global' | 'selected', doms: string[], ovProxy?: string) => {
     const bypass = buildBypassString(rm, doms);
@@ -76,12 +132,13 @@ export function ProxyVlessCard({
   const startNode = async (node: VlessNode) => {
     setBusy(true);
     try {
-      await invoke('vless_start', { configJson: buildXrayConfig(node, 10808), name: node.name });
-      setActiveNodeId(node.id); localStorage.setItem('enzli.vless_active_id', node.id);
+      await invoke('vless_start', { configJson: buildXrayConfig(node, 10808, { httpPort: 10809, appMode, apps: tunnelApps, routeMode, customDomains }), name: node.name });
+      setActiveNodeId(node.id); localStorage.setItem('enzli.vless_active_id', node.id); window.dispatchEvent(new Event('enzli-vless-sync'));
       setProxyOn(true); localStorage.setItem('enzli.proxy_on', '1');
       refreshXray();
       await applyRouting(true, 'vless', routeMode, customDomains, 'socks5://127.0.0.1:10808');
-      setMsg(`Подключено: ${node.name}`);
+      if (systemWide) await syncSystemProxy(true, routeMode, customDomains);
+      setMsg(`Подключено: ${node.name}`); window.dispatchEvent(new Event('enzli-vless-sync'));
     } catch (e: any) { setMsg(String(e)); }
     setBusy(false);
   };
@@ -99,23 +156,111 @@ export function ProxyVlessCard({
     setMsg(next ? 'Прокси включён' : 'Прокси выключен');
   };
 
+  const importSubscriptionInput = async (rawInput: string, existingSubId?: string) => {
+    const norm = normalizeSubscriptionInput(rawInput);
+    if (norm.encryptedHapp) {
+      setCardMsg('Это шифрованная ссылка только для Happ (all-wrap-01). В боте/кабинете нажмите «Другой клиент / v2rayN / Hiddify» и скопируйте ссылку https://...');
+      return;
+    }
+    if (!norm.url && !norm.inlineText) {
+      setMsg('Вставьте ссылку подписки (https://, happ://, sub://) или ключ сервера');
+      return;
+    }
+    setBusy(true);
+    try {
+      if (norm.inlineText && !norm.url) {
+        const parsed = parseSubscriptionText(norm.inlineText);
+        if (!parsed.length) { setMsg('Не удалось распознать конфиг или ключи'); setBusy(false); return; }
+        saveNodes([...parsed, ...nodes]);
+        setActiveSubId('all');
+        setMsg(`Добавлено серверов: ${parsed.length}`);
+        setBusy(false);
+        return;
+      }
+
+      const targetUrl = norm.url!;
+      const rawResp = await invoke<string>('fetch_sub', { url: targetUrl });
+      let bodyText = rawResp;
+      let respTitle = '';
+      let respInfo = '';
+      try {
+        const j = JSON.parse(rawResp);
+        if (j && typeof j.body === 'string') {
+          bodyText = j.body;
+          respTitle = decodeProfileTitle(j.title || '');
+          respInfo = String(j.userinfo || '');
+        }
+      } catch {}
+
+      const hostFallback = (() => { try { return new URL(targetUrl).hostname; } catch { return 'Подписка'; } })();
+      const subId = existingSubId || subs.find(s => s.url === targetUrl)?.id || `sub-${Date.now()}`;
+      const subName = respTitle || norm.hintName || subs.find(s => s.id === subId)?.name || hostFallback;
+      const parsed = parseSubscriptionText(bodyText, { id: subId, name: subName });
+      if (!parsed.length) {
+        setMsg('В подписке не найдено поддерживаемых серверов');
+        setBusy(false);
+        return;
+      }
+
+      const newSub: SavedSubscription = {
+        id: subId,
+        name: subName,
+        url: targetUrl,
+        updatedAt: Date.now(),
+        userinfo: respInfo,
+        nodes: parsed,
+      };
+      const nextSubs = subs.some(s => s.id === subId)
+        ? subs.map(s => (s.id === subId ? newSub : s))
+        : [newSub, ...subs];
+      saveSubs(nextSubs);
+
+      const otherNodes = nodes.filter(n => n.subId !== subId);
+      saveNodes([...parsed, ...otherNodes]);
+      setActiveSubId(subId);
+      setSubUrl('');
+      setMsg(`Подписка «${subName}»: ${parsed.length} серв.`);
+    } catch (e: any) {
+      setMsg(String(e));
+    }
+    setBusy(false);
+  };
+
   const pasteClipboard = async () => {
     try {
-      const parsed = parseSubscriptionText(await navigator.clipboard.readText());
-      if (!parsed.length) { setMsg('В буфере нет ключей vless://, vmess://, trojan:// или ss://'); return; }
-      saveNodes([...parsed, ...nodes]); setMsg(`Добавлено узлов: ${parsed.length}`);
+      const clip = (await navigator.clipboard.readText()).trim();
+      if (!clip) { setMsg('Буфер обмена пуст'); return; }
+      const norm = normalizeSubscriptionInput(clip);
+      if (norm.url) {
+        await importSubscriptionInput(clip);
+        return;
+      }
+      const parsed = parseSubscriptionText(norm.inlineText || clip);
+      if (!parsed.length) { setMsg('В буфере нет ключей vless://, vmess://, trojan://, ss:// или JSON Happ'); return; }
+      saveNodes([...parsed, ...nodes]);
+      setMsg(`Добавлено серверов: ${parsed.length}`);
     } catch { setMsg('Нет доступа к буферу'); }
   };
 
   const loadSub = async () => {
     if (!subUrl.trim()) return;
-    setBusy(true); localStorage.setItem('enzli.vless_sub', subUrl.trim());
-    try {
-      const parsed = parseSubscriptionText(await invoke<string>('fetch_sub', { url: subUrl.trim() }));
-      if (!parsed.length) setMsg('Подписка пуста');
-      else { saveNodes(parsed); setMsg(`Загружено серверов: ${parsed.length}`); }
-    } catch (e: any) { setMsg(String(e)); }
-    setBusy(false);
+    await importSubscriptionInput(subUrl.trim());
+  };
+
+  const refreshAllSubs = async () => {
+    if (!subs.length) return;
+    for (const s of subs) {
+      await importSubscriptionInput(s.url, s.id);
+    }
+    setActiveSubId('all');
+    setMsg(`Обновлено подписок: ${subs.length}`);
+  };
+
+  const removeSub = (id: string) => {
+    saveSubs(subs.filter(s => s.id !== id));
+    saveNodes(nodes.filter(n => n.subId !== id));
+    if (activeSubId === id) setActiveSubId('all');
+    setMsg('Подписка удалена');
   };
 
   const pingAll = async () => {
@@ -127,6 +272,32 @@ export function ProxyVlessCard({
     saveNodes(upd); setMsg('Пинг завершён');
   };
 
+  const applyAppRulesChange = async (nextMode: 'all' | 'include' | 'exclude', nextApps: string[]) => {
+    setAppMode(nextMode);
+    setTunnelApps(nextApps);
+    localStorage.setItem('enzli.vpn_app_mode', nextMode);
+    localStorage.setItem('enzli.vpn_apps', JSON.stringify(nextApps));
+    if (xray.running) {
+      const node = nodes.find(n => n.id === activeNodeId) || nodes[0];
+      if (node) {
+        await invoke('vless_start', {
+          configJson: buildXrayConfig(node, 10808, { httpPort: 10809, appMode: nextMode, apps: nextApps, routeMode, customDomains }),
+          name: node.name,
+        }).catch(() => {});
+        refreshXray();
+      }
+    }
+  };
+
+  const addAppExe = (rawExe: string) => {
+    const clean = rawExe.trim().replace(/^.*[\\/]/, '');
+    if (!clean) return;
+    const exeName = clean.toLowerCase().endsWith('.exe') ? clean : `${clean}.exe`;
+    if (tunnelApps.some(a => a.toLowerCase() === exeName.toLowerCase())) return;
+    applyAppRulesChange(appMode === 'all' ? 'include' : appMode, [...tunnelApps, exeName]);
+    setNewAppExe('');
+  };
+
   const handleSocks = (val: string) => {
     const m = val.trim().match(/^(https?:\/\/|socks5:\/\/)?([^:@\s]+):([^@\s]+)@(.+)$/i);
     if (m) { setPUser(m[2]); setPPass(m[3]); setProxy(`${m[1] || 'socks5://'}${m[4]}`); }
@@ -135,13 +306,26 @@ export function ProxyVlessCard({
 
   return (
     <div className="p-4 rounded-lg bg-[#0c0c12] border border-zinc-800 space-y-3">
-      <div className="flex items-center justify-between">
-        <div>
-          <div className="text-xs font-semibold text-white">Туннель VLESS / v2rayN и Прокси-менеджер</div>
-          <div className="text-[11px] text-zinc-400 mt-0.5">{proxyOn ? (tab === 'vless' ? `VLESS: ${xray.active_name || '127.0.0.1:10808'}` : `Прокси: ${proxy || 'не задан'}`) : 'Туннель выключен · трафик идёт напрямую'}</div>
-        </div>
-        <button type="button" onClick={toggleMaster} className={`h-7 px-3 rounded text-xs font-medium cursor-pointer ${proxyOn ? 'bg-(--a) text-black' : 'bg-zinc-800 text-zinc-300'}`}>{proxyOn ? 'Вкл' : 'Выкл'}</button>
+      <div className="flex items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => { const n = !openBody; setOpenBody(n); localStorage.setItem('enzli.sec_vless_open', n ? '1' : '0'); }}
+          className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer group"
+        >
+          <div className="w-7 h-7 rounded-lg bg-(--a)/15 border border-(--a)/40 flex items-center justify-center shrink-0">
+            <Network className="w-3.5 h-3.5 text-(--a)" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="text-xs font-semibold text-white flex items-center gap-1.5">
+              <span className="truncate">Туннель VLESS / v2rayN и Прокси-менеджер</span>
+              {openBody ? <ChevronDown className="w-3.5 h-3.5 text-zinc-400 shrink-0" /> : <ChevronRight className="w-3.5 h-3.5 text-(--a) shrink-0" />}
+            </div>
+            <div className="text-[11px] text-zinc-400 mt-0.5 truncate">{proxyOn ? (tab === 'vless' ? `VLESS: ${xray.active_name || '127.0.0.1:10808'}` : `Прокси: ${proxy || 'не задан'}`) : 'Туннель выключен · трафик идёт напрямую'}</div>
+          </div>
+        </button>
+        <button type="button" onClick={toggleMaster} className={`h-7 px-3 rounded text-xs font-medium cursor-pointer shrink-0 ${proxyOn ? 'bg-(--a) text-black' : 'bg-zinc-800 text-zinc-300'}`}>{proxyOn ? 'Вкл' : 'Выкл'}</button>
       </div>
+      {openBody && (<>
       <div className="grid grid-cols-2 gap-2">
         {[{ id: 'vless', l: 'VLESS / VMess / Trojan (v2rayN)' }, { id: 'socks', l: 'HTTP / SOCKS5 прокси' }].map(t => (
           <button key={t.id} type="button" onClick={() => { setTab(t.id as any); localStorage.setItem('enzli.proxy_tab', t.id); }} className={`h-8 rounded border text-xs cursor-pointer ${tab === t.id ? 'border-(--a) bg-(--a)/15 text-white font-medium' : 'border-zinc-800 bg-[#08080c] text-zinc-400'}`}>{t.l}</button>
@@ -205,7 +389,7 @@ export function ProxyVlessCard({
               </>
             )}
             <button type="button" onClick={pasteClipboard} className="h-8 px-2.5 rounded border border-zinc-700 hover:border-(--a)/60 text-xs text-zinc-200 flex items-center gap-1.5 cursor-pointer"><ClipboardPaste className="w-3.5 h-3.5 text-(--a)" /> Вставить ключ</button>
-            {nodes.length > 0 && <button type="button" onClick={pingAll} className="h-8 px-2.5 rounded border border-zinc-700 text-xs text-zinc-300 flex items-center gap-1 cursor-pointer"><Activity className="w-3.5 h-3.5" /> Пинг</button>}
+            
             {xray.running && <button type="button" onClick={async () => { await invoke('vless_stop').catch(() => {}); refreshXray(); setProxyOn(false); localStorage.setItem('enzli.proxy_on', '0'); await applyRouting(false, 'vless', routeMode, customDomains); setMsg('Xray остановлен'); }} className="h-8 px-2.5 rounded bg-red-500/20 border border-red-500/40 text-xs text-red-300 flex items-center gap-1 cursor-pointer"><Square className="w-3 h-3" /> Стоп</button>}
           </div>
           {cardMsg && (
@@ -213,25 +397,43 @@ export function ProxyVlessCard({
               {cardMsg}
             </div>
           )}
-          <div className="flex gap-2">
-            <input value={subUrl} onChange={e => setSubUrl(e.target.value)} placeholder="URL подписки v2rayN (https://...)" className="flex-1 h-8 px-2.5 rounded bg-[#08080c] border border-zinc-800 text-xs text-zinc-100 outline-none" />
-            <button type="button" disabled={busy} onClick={loadSub} className="h-8 px-3 rounded bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-200 flex items-center gap-1.5 cursor-pointer"><RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} /> Подписка</button>
-          </div>
-          {nodes.length > 0 && (
-            <div className="max-h-44 overflow-y-auto space-y-1 pr-1">
-              {nodes.map(n => {
-                const isAct = xray.running && activeNodeId === n.id;
-                return (
-                  <div key={n.id} className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded border text-xs ${isAct ? 'border-(--a) bg-(--a)/15 text-white' : 'border-zinc-800 bg-[#08080c] text-zinc-300'}`}>
-                    <div className="min-w-0 flex-1"><div className="truncate font-medium">{n.name}</div><div className="text-[10px] text-zinc-500 uppercase">{n.proto} · {n.host}:{n.port}</div></div>
-                    {typeof n.ping === 'number' && <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${n.ping < 0 ? 'text-red-400' : n.ping < 120 ? 'text-emerald-400' : 'text-amber-300'}`}>{n.ping < 0 ? 'Таймаут' : `${n.ping} мс`}</span>}
-                    <button type="button" disabled={busy} onClick={() => startNode(n)} className="h-6 px-2 rounded bg-(--a) text-black font-medium text-[11px] flex items-center gap-1 cursor-pointer shrink-0"><Play className="w-3 h-3" /> {isAct ? 'Активен' : 'Выбрать'}</button>
-                    <button type="button" onClick={() => saveNodes(nodes.filter(x => x.id !== n.id))} className="p-1 text-zinc-500 hover:text-red-400 cursor-pointer"><Trash2 className="w-3.5 h-3.5" /></button>
+          {(() => {
+            const curNode = nodes.find(x => x.id === activeNodeId);
+            if (!curNode) return null;
+            const isRun = xray.running;
+            return (
+              <div className="px-3 py-2 rounded-lg bg-(--a)/12 border border-(--a)/40 flex items-center justify-between gap-2.5">
+                <div className="min-w-0 flex-1">
+                  <div className="text-[10px] uppercase tracking-wider text-(--a) font-semibold">
+                    {isRun ? '● Активный сервер' : '○ Выбранный сервер'}
                   </div>
-                );
-              })}
-            </div>
-          )}
+                  <div className="text-xs font-semibold text-white truncate mt-0.5">{curNode.name}</div>
+                </div>
+                <div className="text-[10px] font-mono text-zinc-400 shrink-0 text-right">
+                  <div className="uppercase text-(--a)">{curNode.proto}</div>
+                  <div>{curNode.host}:{curNode.port}</div>
+                </div>
+              </div>
+            );
+          })()}
+
+          <div className="flex gap-2">
+            <input
+              value={subUrl}
+              onChange={e => setSubUrl(e.target.value)}
+              onKeyDown={e => { if (e.key === 'Enter') loadSub(); }}
+              placeholder="Ссылка подписки Happ / v2rayN / кастом VPN (https://, happ://, sub://)"
+              className="flex-1 h-8 px-2.5 rounded bg-[#08080c] border border-zinc-800 focus:border-(--a) text-xs text-zinc-100 outline-none"
+            />
+            <button type="button" disabled={busy} onClick={loadSub} className="h-8 px-3 rounded bg-(--a) text-black font-semibold text-xs flex items-center gap-1.5 cursor-pointer shrink-0">
+              <Plus className="w-3.5 h-3.5" /> Добавить
+            </button>
+            {subs.length > 0 && (
+              <button type="button" disabled={busy} onClick={refreshAllSubs} title="Обновить все сохранённые подписки" className="h-8 px-2.5 rounded bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-200 flex items-center gap-1 cursor-pointer shrink-0">
+                <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
+              </button>
+            )}
+          </div>
         </div>
       ) : (
         <div className="space-y-2 pt-1">
@@ -266,7 +468,7 @@ export function ProxyVlessCard({
         {routeMode === 'selected' && (
           <div className="p-2.5 rounded bg-[#08080c] border border-zinc-800 space-y-2">
             <div className="flex gap-2">
-              <input value={newDomain} onChange={e => setNewDomain(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && newDomain.trim()) { const nx = [...customDomains, newDomain.trim()]; setCustomDomains(nx); localStorage.setItem('enzli.route_domains', JSON.stringify(nx)); setNewDomain(''); if (proxyOn) applyRouting(true, tab, 'selected', nx); } }} placeholder="youtube.com или discord.com" className="flex-1 h-7 px-2.5 rounded bg-[#0c0c12] border border-zinc-800 text-xs text-zinc-100 outline-none" />
+              <input value={newDomain} onChange={e => setNewDomain(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && newDomain.trim()) { const nx = [...customDomains, newDomain.trim()]; setCustomDomains(nx); localStorage.setItem('enzli.route_domains', JSON.stringify(nx)); setNewDomain(''); if (proxyOn) applyRouting(true, tab, 'selected', nx); } }} placeholder="youtube.com или discord.com" className="sm:col-span-6 h-7 px-2.5 rounded-md bg-[#0c0c12] border border-zinc-800 focus:border-(--a) text-xs text-zinc-100 outline-none" />
               <button type="button" onClick={() => { if (!newDomain.trim()) return; const nx = [...customDomains, newDomain.trim()]; setCustomDomains(nx); localStorage.setItem('enzli.route_domains', JSON.stringify(nx)); setNewDomain(''); if (proxyOn) applyRouting(true, tab, 'selected', nx); }} className="h-7 px-2.5 rounded bg-(--a) text-black font-medium text-xs flex items-center gap-1 cursor-pointer"><Plus className="w-3 h-3" /> Добавить</button>
             </div>
             <div className="flex flex-wrap gap-1.5">
@@ -274,6 +476,151 @@ export function ProxyVlessCard({
                 <span key={`${d}-${idx}`} className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#0c0c12] border border-zinc-800 text-xs text-zinc-200">{d}<button type="button" onClick={() => { const nx = customDomains.filter((_, i) => i !== idx); setCustomDomains(nx); localStorage.setItem('enzli.route_domains', JSON.stringify(nx)); if (proxyOn) applyRouting(true, tab, 'selected', nx); }} className="text-zinc-500 hover:text-red-400 cursor-pointer">×</button></span>
               ))}
             </div>
+          </div>
+        )}
+      </div>
+
+      <div className="pt-3 border-t border-zinc-800/80 space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-xs font-medium text-white">Работать вне браузера (на всю систему)</div>
+            <div className="text-[11px] text-zinc-400">
+              {systemWide
+                ? 'Системный прокси Windows активен (127.0.0.1:10809) · авто-сброс при выходе'
+                : 'Направляет трафик программ Windows (Discord, Telegram, Steam) через VPN'}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={async () => {
+              const next = !systemWide;
+              setSystemWide(next);
+              localStorage.setItem('enzli.vpn_system_wide', next ? '1' : '0');
+              if (xray.running || proxyOn) await syncSystemProxy(next);
+              setMsg(next ? 'Системный VPN (вне браузера) включён' : 'Системный VPN отключён');
+            }}
+            className={`h-7 px-3 rounded text-xs font-medium cursor-pointer shrink-0 ${systemWide ? 'bg-(--a) text-black' : 'bg-zinc-800 text-zinc-300'}`}
+          >
+            {systemWide ? 'Вкл' : 'Выкл'}
+          </button>
+        </div>
+
+        {tab === 'vless' && (
+          <div className="p-2.5 rounded-lg bg-[#08080c] border border-zinc-800/90 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-medium text-zinc-300">Туннелирование приложений (.exe)</span>
+              <div className="flex gap-1">
+                {[
+                  { id: 'all', l: 'Все' },
+                  { id: 'include', l: 'Только выбранные' },
+                  { id: 'exclude', l: 'Кроме выбранных' },
+                ].map(m => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => applyAppRulesChange(m.id as any, tunnelApps)}
+                    className={`h-6 px-2 rounded border text-[10.5px] cursor-pointer ${appMode === m.id ? 'border-(--a) bg-(--a)/20 text-white font-medium' : 'border-zinc-800 bg-[#0c0c12] text-zinc-400'}`}
+                  >
+                    {m.l}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {appMode !== 'all' && (
+              <div className="space-y-2 pt-1">
+                <div className="flex flex-wrap gap-1">
+                  {['Discord.exe', 'Telegram.exe', 'steam.exe', 'Spotify.exe', 'obs64.exe'].map(preset => {
+                    const added = tunnelApps.some(a => a.toLowerCase() === preset.toLowerCase());
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => added ? applyAppRulesChange(appMode, tunnelApps.filter(a => a.toLowerCase() !== preset.toLowerCase())) : addAppExe(preset)}
+                        className={`h-6 px-2 rounded border text-[10.5px] cursor-pointer ${added ? 'border-(--a) bg-(--a)/20 text-white' : 'border-zinc-800 bg-[#0c0c12] text-zinc-400 hover:text-zinc-200'}`}
+                      >
+                        {added ? '✓ ' : '+ '}{preset}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex gap-1.5">
+                    <input
+                      value={newAppExe}
+                      onChange={e => setNewAppExe(e.target.value)}
+                      onKeyDown={e => { if (e.key === 'Enter') addAppExe(newAppExe); }}
+                      placeholder="Имя процесса, например Discord.exe"
+                      className="flex-1 h-7 px-2.5 rounded-md bg-[#0c0c12] border border-zinc-800 focus:border-(--a) text-xs text-zinc-100 outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => addAppExe(newAppExe)}
+                      className="h-7 px-3 rounded-md bg-(--a) text-black font-semibold text-[11px] cursor-pointer shrink-0"
+                    >
+                      Добавить
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const picked = await invoke<string | null>('pick_app_exe').catch(() => null);
+                        if (picked) addAppExe(picked);
+                      }}
+                      className="h-7 px-2.5 rounded-md border border-zinc-800 hover:border-(--a)/60 bg-[#0c0c12] text-[11px] text-zinc-200 cursor-pointer"
+                    >
+                      Обзор .exe
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!showRunningPicker) {
+                          const list = await invoke<string[]>('list_running_apps').catch(() => []);
+                          setRunningApps(list);
+                        }
+                        setShowRunningPicker(v => !v);
+                      }}
+                      className="h-7 px-2.5 rounded-md border border-zinc-800 hover:border-(--a)/60 bg-[#0c0c12] text-[11px] text-zinc-200 cursor-pointer"
+                    >
+                      Запущенные процессы
+                    </button>
+                  </div>
+                </div>
+
+                {showRunningPicker && runningApps.length > 0 && (
+                  <div className="max-h-28 overflow-y-auto flex flex-wrap gap-1 p-1.5 rounded bg-[#0c0c12] border border-zinc-800">
+                    {runningApps.map(exe => (
+                      <button
+                        key={exe}
+                        type="button"
+                        onClick={() => addAppExe(exe)}
+                        className="px-2 py-0.5 rounded bg-zinc-900 hover:bg-(--a)/20 border border-zinc-800 text-[10.5px] text-zinc-300 cursor-pointer"
+                      >
+                        + {exe}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {tunnelApps.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {tunnelApps.map((appName, idx) => (
+                      <span key={`${appName}-${idx}`} className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#0c0c12] border border-(--a)/40 text-xs text-white">
+                        {appName}
+                        <button
+                          type="button"
+                          onClick={() => applyAppRulesChange(appMode, tunnelApps.filter((_, i) => i !== idx))}
+                          className="text-zinc-400 hover:text-red-400 cursor-pointer"
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -293,6 +640,7 @@ export function ProxyVlessCard({
           {autoGhostGeo ? 'Вкл' : 'Выкл'}
         </button>
       </div>
+      </>)}
     </div>
   );
 }

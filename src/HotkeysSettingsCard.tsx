@@ -18,7 +18,7 @@ export function HotkeysSettingsCard() {
     <div className="p-4 rounded-lg bg-[#0c0c12] border border-zinc-800 space-y-3">
       <div className="flex items-center justify-between gap-2 pb-2 border-b border-zinc-800/80">
         <div className="flex items-center gap-2">
-          <Keyboard className="w-4 h-4 text-(--a)" />
+          <div className="w-7 h-7 rounded-lg bg-(--a)/15 border border-(--a)/40 flex items-center justify-center shrink-0"><Keyboard className="w-3.5 h-3.5 text-(--a)" /></div>
           <div>
             <div className="text-xs font-semibold text-white">Настройка горячих клавиш</div>
             <div className="text-[11px] text-zinc-400">Кликните на сочетание и нажмите нужную комбинацию</div>

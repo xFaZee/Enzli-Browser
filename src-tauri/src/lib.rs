@@ -2397,6 +2397,68 @@ fn raise_webview_top(wv: &tauri::Webview) {
 fn raise_webview_top(_wv: &tauri::Webview) {}
 
 #[tauri::command]
+fn check_is_default_browser() -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        if let Ok(out) = std::process::Command::new("reg")
+            .args(["query", r"HKCU\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice", "/v", "ProgId"])
+            .creation_flags(0x08000000)
+            .output()
+        {
+            let s = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+            return s.contains("enzli");
+        }
+    }
+    false
+}
+
+#[tauri::command]
+fn set_as_default_browser() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let exe_str = exe.to_string_lossy().to_string();
+        let cmd_val = format!("\"{}\" \"%1\"", exe_str);
+        let icon_val = format!("\"{}\",0", exe_str);
+
+        let reg_ops: &[(&str, &str, &str)] = &[
+            (r"HKCU\Software\Classes\EnzliHTML", "", "Enzli Browser Document"),
+            (r"HKCU\Software\Classes\EnzliHTML\DefaultIcon", "", &icon_val),
+            (r"HKCU\Software\Classes\EnzliHTML\shell\open\command", "", &cmd_val),
+            (r"HKCU\Software\Clients\StartMenuInternet\Enzli Browser", "", "Enzli Browser"),
+            (r"HKCU\Software\Clients\StartMenuInternet\Enzli Browser\Capabilities", "ApplicationName", "Enzli Browser"),
+            (r"HKCU\Software\Clients\StartMenuInternet\Enzli Browser\Capabilities", "ApplicationDescription", "Enzli Browser — приватный браузер"),
+            (r"HKCU\Software\Clients\StartMenuInternet\Enzli Browser\Capabilities\URLAssociations", "http", "EnzliHTML"),
+            (r"HKCU\Software\Clients\StartMenuInternet\Enzli Browser\Capabilities\URLAssociations", "https", "EnzliHTML"),
+            (r"HKCU\Software\Clients\StartMenuInternet\Enzli Browser\shell\open\command", "", &cmd_val),
+            (r"HKCU\Software\RegisteredApplications", "Enzli Browser", r"Software\Clients\StartMenuInternet\Enzli Browser\Capabilities"),
+        ];
+
+        for (key, name, val) in reg_ops {
+            let mut args = vec!["add", key];
+            if name.is_empty() {
+                args.push("/ve");
+            } else {
+                args.push("/v");
+                args.push(name);
+            }
+            args.extend(["/t", "REG_SZ", "/d", val, "/f"]);
+            let _ = std::process::Command::new("reg")
+                .args(&args)
+                .creation_flags(0x08000000)
+                .output();
+        }
+
+        let _ = std::process::Command::new("explorer.exe")
+            .arg("ms-settings:defaultapps")
+            .spawn();
+    }
+    Ok(())
+}
+
+#[tauri::command]
 fn set_memory_saver(state: tauri::State<'_, AppState>, minutes: u64, whitelist: Option<Vec<String>>, skip_media: Option<bool>) {
     *state.mem_saver_secs.lock().unwrap() = minutes * 60;
     if let Some(sm) = skip_media {
@@ -2500,18 +2562,43 @@ fn close_tab_webview(app: tauri::AppHandle, state: tauri::State<'_, AppState>, l
     layout::apply(&app);
 }
 
-#[tauri::command]
-fn webview_go_back(app: tauri::AppHandle, label: String) {
-    if let Some(wv) = app.get_webview(&label) {
-        let _ = wv.eval("history.back()");
+fn wv_history_step(app: &tauri::AppHandle, label: &str, forward: bool) -> bool {
+    let Some(wv) = app.get_webview(label) else { return false; };
+    #[cfg(windows)]
+    {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _ = wv.with_webview(move |platform| unsafe {
+            use windows::core::BOOL;
+            let mut moved = false;
+            if let Ok(core) = platform.controller().CoreWebView2() {
+                if forward {
+                    let mut can = BOOL(0);
+                    if core.CanGoForward(&mut can).is_ok() && can.as_bool() && core.GoForward().is_ok() {
+                        moved = true;
+                    }
+                } else {
+                    let mut can = BOOL(0);
+                    if core.CanGoBack(&mut can).is_ok() && can.as_bool() && core.GoBack().is_ok() {
+                        moved = true;
+                    }
+                }
+            }
+            let _ = tx.send(moved);
+        });
+        return rx.recv_timeout(std::time::Duration::from_millis(80)).unwrap_or(false);
     }
+    #[cfg(not(windows))]
+    false
 }
 
 #[tauri::command]
-fn webview_go_forward(app: tauri::AppHandle, label: String) {
-    if let Some(wv) = app.get_webview(&label) {
-        let _ = wv.eval("history.forward()");
-    }
+fn webview_go_back(app: tauri::AppHandle, label: String) -> bool {
+    wv_history_step(&app, &label, false)
+}
+
+#[tauri::command]
+fn webview_go_forward(app: tauri::AppHandle, label: String) -> bool {
+    wv_history_step(&app, &label, true)
 }
 
 #[tauri::command]
@@ -2713,6 +2800,7 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {
+                vless::restore_system_proxy_if_owned();
                 let my_pid = std::process::id();
                 let mut sys = sysinfo::System::new();
                 sys.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, false, sysinfo::ProcessRefreshKind::nothing());
@@ -2753,10 +2841,11 @@ pub fn run() {
             suspend_tab_webview, suspend_all_webviews,
             pick_background_file, save_settings_file, load_settings_file, export_settings_backup, import_settings_backup, backdrop::render_theme_backdrop, vault::vault_get_overview, vault::vault_set_pin, vault::vault_unlock, vault::vault_lock, vault::vault_save_account, vault::vault_delete_account, vault::vault_autofill_tab, vault::vault_wipe_domain_session, vault::vault_report_detected_session, vault::vault_scan_active_sessions, vault::cloud_generate_totp_secret, vault::cloud_bind_totp, vault::cloud_unlock_totp, vault::cloud_export_bundle, vault::cloud_import_bundle, pick_download_folder,
             get_rust_plugins, set_rust_plugins, burner::burner_status, burner::burner_generate, burner::burner_inbox, burner::burner_autofill_tab, burner::open_burner_popup, sync_ext_popup_theme, adblock::shield_stats, adblock::shield_toggle, adblock::shield_update_uassets, adblock::shield_get_whitelist, adblock::shield_toggle_whitelist, osint::osint_scan_url, ghost::ghost_status, ghost::ghost_toggle, ghost::ghost_rotate, ghost::ghost_set_geo,
-            extensions::pick_chrome_extension_folder, check_proxy, check_external_ip, vless::vless_status, vless::vless_install, vless::vless_check_update, vless::vless_start, vless::vless_stop, vless::ping_tcp, vless::fetch_sub,
+            extensions::pick_chrome_extension_folder, check_proxy, check_external_ip, vless::vless_status, vless::vless_install, vless::vless_check_update, vless::vless_start, vless::vless_stop, vless::set_system_vpn_proxy, vless::list_running_apps, vless::pick_app_exe, vless::ping_tcp, vless::fetch_sub,
             wipe_domain_cookies, clear_browser_data, get_site_icon,
             set_privacy_config, set_webview_hidden, open_path_in_explorer, get_downloads, clear_downloads_list, remove_download_item, install_cws_extension, get_extension_popup, open_extension_popup, close_extension_popup, open_tab_devtools, zapret_status, zapret_install, zapret_check_update, zapret_auto_select, zapret_set_exclude, zapret_get_exclude, zapret_test_watchdog, zapret_get_custom_domains, zapret_save_custom_domains, zapret_start, zapret_stop, confirm_download, cancel_download,
             layout::set_layout, layout::navigate_tab_webview, layout::split_drag, layout::overlay, detach_tab_to_window, drag_win, win_control, find_in_tab, set_memory_saver,
+            check_is_default_browser, set_as_default_browser,
             close_tab_webview, webview_go_back,
             webview_go_forward, webview_reload, view::set_ui_zoom
         ])
