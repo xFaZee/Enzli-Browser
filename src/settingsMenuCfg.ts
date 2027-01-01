@@ -1,4 +1,4 @@
-﻿import { BOOKMARKS_URL, DOWNLOADS_URL, EXTENSIONS_URL, HISTORY_URL } from './shared';
+import { BOOKMARKS_URL, DOWNLOADS_URL, EXTENSIONS_URL, HISTORY_URL } from './shared';
 
 export interface SettingsMenuItemDef {
   id: string;

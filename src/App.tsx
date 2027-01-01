@@ -1,3 +1,4 @@
+import { ErrorBoundary } from './ErrorBoundary';
 import { installSettingsPersistence, restoreSettingsFromDisk } from './settingsStore';
 import { buildXrayConfig } from './vless';
 import { syncActiveTheme } from './themes';
@@ -182,7 +183,7 @@ function NativeHeaderPopup() {
   let body: React.ReactNode = null;
   if (st.mode === 'bm') body = <BookmarksPanel onClose={close} onOpenUrl={u => send('open', u)} />;
   else if (st.mode === 'dl') body = <DownloadsPanel onCloseAll={close} onOpenUrl={u => send('open', u)} />;
-  else if (st.mode === 'vpn') body = <VpnPanelPopup onCloseAll={close} onOpenUrl={u => send('open', u)} onSyncMain={() => send('vpn_sync')} />;
+  else if (st.mode === 'vpn') body = <ErrorBoundary name="VPN Попап" resetKeys={['enzli.vless_nodes', 'enzli.vless_subs']}><VpnPanelPopup onCloseAll={close} onOpenUrl={u => send('open', u)} onSyncMain={() => send('vpn_sync')} /></ErrorBoundary>;
   else if (st.mode === 'ext') body = <ExtensionsPanelPopup activeUrl={st.activeUrl || (st.tabs?.find((t: any) => t.id === st.activeId)?.url) || ''} onCloseAll={close} onOpenUrl={u => send('open', u)} onSetExtPopup={n => send('ext_popup', n)} />;
   else if (st.mode === 'tabs') body = <TabsPanelPopup tabs={st.tabs || []} activeId={st.activeId || ''} onCloseAll={close} onAddTab={(u: string) => send('add_tab', u)} onSelectTab={(id: string) => send('select_tab', id)} onCloseTab={(id: string) => send('close_tab', id)} />;
   else if (st.mode === 'hints') {
@@ -536,10 +537,14 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     const unHk = listen<string>('app-hotkey', e => { if (e.payload === 'find') openFind(); });
+    invoke<boolean>('win_control', { winId: WIN_ID, action: 'query' }).then(v => setMaximized(Boolean(v))).catch(() => {});
+    const unMax = listen<boolean>('window-maximized', e => setMaximized(Boolean(e.payload)));
     const unSleep = listen<any>('tab-suspended', e => {
-      if (e.payload?.label) setSleepingIds(prev => ({ ...prev, [e.payload.label]: true }));
+      const rawLbl = String(e.payload?.label || '');
+      const cleanId = rawLbl.replace(/^tab-/, '');
+      if (cleanId) setSleepingIds(prev => ({ ...prev, [cleanId]: true }));
     });
-    return () => { window.removeEventListener('keydown', onKey); unHk.then(f => f()); unSleep.then(f => f()); };
+    return () => { window.removeEventListener('keydown', onKey); unHk.then(f => f()); unMax.then(f => f()); unSleep.then(f => f()); };
   }, [act.id, act.url, compact]);
 
   useEffect(() => {
@@ -698,9 +703,20 @@ export default function App() {
       invoke<any>('vless_status').then(st => { if (st) setVpnActive(Boolean(st.running)); }).catch(() => {});
     };
     syncVpnBtn();
+    invoke<any>('vless_status').then(s => {
+      const curPx = localStorage.getItem('enzli.proxy') || '';
+      if (!s?.running && curPx.includes('127.0.0.1:10808')) {
+        localStorage.setItem('enzli.proxy', '');
+        localStorage.setItem('enzli.proxy_on', '0');
+        const topH = Number(localStorage.getItem('enzli.header_h') || (localStorage.getItem('enzli.compact') === '1' ? '40' : '50'));
+        invoke('set_privacy_config', { cfg: readPrivacyCfg(topH) }).catch(() => {});
+        syncVpnBtn();
+      }
+    }).catch(() => {});
+    const unVpn = listen('vpn-state-changed', syncVpnBtn);
     window.addEventListener('enzli-vless-sync', syncVpnBtn);
     const tid = setInterval(syncVpnBtn, 3000);
-    return () => { window.removeEventListener('enzli-vless-sync', syncVpnBtn); clearInterval(tid); };
+    return () => { window.removeEventListener('enzli-vless-sync', syncVpnBtn); unVpn.then(f => f()); clearInterval(tid); };
   }, []);
 
   const openPopup = (mode: '' | 'bm' | 'dl' | 'ext' | 'vpn' | 'tabs', rect?: DOMRect) => {
@@ -717,14 +733,34 @@ export default function App() {
 
   useEffect(() => {
     const handleAct = (act: string, val: any) => {
-      if (act === 'close' && menuRef.current) lastClosed.current = { mode: menuRef.current, at: Date.now() };
-      setMenu('');
-      invoke('overlay', { label: 'header-popup', show: false, activate: false, x: 0, y: 0, w: 0, h: 0, data: null }).catch(() => {});
+      if (act !== 'vpn_sync') {
+        if (act === 'close' && menuRef.current) lastClosed.current = { mode: menuRef.current, at: Date.now() };
+        setMenu('');
+        invoke('overlay', { label: 'header-popup', show: false, activate: false, x: 0, y: 0, w: 0, h: 0, data: null }).catch(() => {});
+      }
       if (act === 'open' && val) { setFocused(false); open(val); }
       else if (act === 'add_tab') addTab(val || NEWTAB);
       else if (act === 'select_tab' && val) setActiveId(val);
       else if (act === 'close_tab' && val) closeTab(val);
       else if (act === 'ext_popup' && val) setExtPopupUrl(val);
+      else if (act === 'vpn_sync') {
+        invoke<any>('vless_status').then(async s => {
+          const on = Boolean(s?.running);
+          localStorage.setItem('enzli.proxy_on', on ? '1' : '0');
+          const rMode = localStorage.getItem('enzli.route_mode') || 'ru';
+          const doms = (() => { try { return JSON.parse(localStorage.getItem('enzli.route_domains') || '[]'); } catch { return []; } })();
+          const px = on ? 'socks5://127.0.0.1:10808' : '';
+          const byp = buildBypassString(rMode, doms);
+          localStorage.setItem('enzli.proxy', px);
+          localStorage.setItem('enzli.proxy_bypass', byp);
+          const topH = Number(localStorage.getItem('enzli.header_h') || (localStorage.getItem('enzli.compact') === '1' ? '40' : '50'));
+          await invoke('set_privacy_config', { cfg: readPrivacyCfg(topH) }).catch(() => {});
+          if (activeId) {
+            await invoke('webview_reload', { label: 'tab-' + activeId }).catch(() => {});
+          }
+          window.dispatchEvent(new Event('enzli-vless-sync'));
+        }).catch(() => {});
+      }
     };
     const unAct = listen<any>('popup-action', e => { if (e.payload) handleAct(e.payload.act, e.payload.val); });
     return () => { unAct.then(f => f()); };
@@ -806,8 +842,7 @@ export default function App() {
         }}
         onDoubleClick={e => {
           if (!(e.target as HTMLElement).closest('button,input,select,form,[data-no-drag]')) {
-            invoke('win_control', { winId: WIN_ID, action: 'toggle_maximize' }).catch(() => {});
-            setMaximized(m => !m);
+            invoke<boolean>('win_control', { winId: WIN_ID, action: 'toggle_maximize' }).then(v => setMaximized(Boolean(v))).catch(() => {});
           }
         }}
         className={`${headerH === 40 ? 'h-10' : headerH === 58 ? 'h-[58px]' : 'h-[50px]'} ${fs ? 'hidden!' : ''} px-2.5 flex items-center gap-2 bg-[#0b0b10] border-b border-zinc-800/90 shrink-0`}
@@ -879,7 +914,7 @@ export default function App() {
             >
               <Favicon url={t.url} className="w-3.5 h-3.5 shrink-0" />{Boolean(loadingTabs[t.id]) && <span className="pointer-events-none absolute left-0 bottom-0 h-[2px] bg-(--a) enzli-progress-fill" />}
               {tabWidth !== 'icon' && <span className={`truncate flex-1 ${sleepingIds[t.id] ? 'opacity-55' : ''}`}>{t.title || 'Новая вкладка'}</span>}
-              {tabWidth !== 'icon' && sleepingIds[t.id] && tabSleepIcon !== 'hide' && <span title="Вкладка в режиме сна (ОЗУ сжато)" className={`${tabSleepIcon === 'hover' ? 'opacity-0 group-hover:opacity-85' : 'opacity-85'} text-(--a) transition-opacity shrink-0`}><Moon className="w-3 h-3" /></span>}
+              {tabWidth !== 'icon' && sleepingIds[t.id] && tabSleepIcon !== 'hide' && <span title="Вкладка в режиме сна (ОЗУ сжато — кликните для пробуждения)" className={`${tabSleepIcon === 'hover' ? 'opacity-0 group-hover:opacity-100' : 'opacity-95'} text-(--a) bg-(--a)/15 px-1 py-0.5 rounded transition-opacity shrink-0 flex items-center`}><Moon className="w-2.5 h-2.5" /></span>}
               {tabWidth !== 'icon' && tabClose !== 'hide' && (
                 <button type="button" onClick={e => { e.stopPropagation(); closeTab(t.id); }} className={`${tabClose === 'hover' ? 'opacity-0 group-hover:opacity-100' : 'opacity-65 hover:opacity-100'} hover:text-red-400 transition-opacity`}>
                   <X className="w-3 h-3" />
@@ -1001,7 +1036,7 @@ export default function App() {
           <button type="button" onClick={() => invoke('win_control', { winId: WIN_ID, action: 'minimize' }).catch(() => {})} className="w-8 h-7 rounded hover:bg-zinc-800/80 flex items-center justify-center text-zinc-400 hover:text-white">
             <Minus className="w-3.5 h-3.5" />
           </button>
-          <button type="button" onClick={() => { invoke('win_control', { winId: WIN_ID, action: 'toggle_maximize' }).catch(() => {}); setMaximized(m => !m); }} className="w-8 h-7 rounded hover:bg-zinc-800/80 flex items-center justify-center text-zinc-400 hover:text-white">
+          <button type="button" onClick={() => { invoke<boolean>('win_control', { winId: WIN_ID, action: 'toggle_maximize' }).then(v => setMaximized(Boolean(v))).catch(() => {}); }} className="w-8 h-7 rounded hover:bg-zinc-800/80 flex items-center justify-center text-zinc-400 hover:text-white">
             {maximized ? <Copy className="w-3 h-3" /> : <Square className="w-3 h-3" />}
           </button>
           <button type="button" onClick={async () => {

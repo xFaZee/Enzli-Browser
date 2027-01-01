@@ -435,7 +435,7 @@ export default function NewTabPage({
                         <Favicon url={t.url} className="w-3.5 h-3.5 shrink-0" />
                         <div className="min-w-0"><div className="text-xs text-zinc-200 truncate">{t.title || hostOf(t.url)}</div><div className="text-[10px] text-zinc-500 truncate">{hostOf(t.url)}</div></div>
                       </button>
-                      <button type="button" onClick={() => invoke('suspend_tab_webview', { label: t.id }).then(pollStats)} className="p-1 rounded text-zinc-500 hover:text-amber-300 cursor-pointer"><PowerOff className="w-3.5 h-3.5" /></button>
+                      <button type="button" onClick={() => invoke('suspend_tab_webview', { label: t.id.startsWith('tab-') ? t.id : `tab-${t.id}` }).then(pollStats)} className="p-1 rounded text-zinc-500 hover:text-amber-300 cursor-pointer"><PowerOff className="w-3.5 h-3.5" /></button>
                     </div>
                   ))}
                 </div>

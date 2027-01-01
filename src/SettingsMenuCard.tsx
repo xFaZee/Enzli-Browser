@@ -1,4 +1,4 @@
-﻿import React, { useState } from 'react';
+import React, { useState } from 'react';
 import { SlidersHorizontal, ArrowDown, ArrowUp, ChevronDown, ChevronUp, Eye, EyeOff, RotateCcw, ChevronRight } from 'lucide-react';
 import { DEFAULT_MENU_CFG, DEFAULT_MENU_ITEMS, SettingsMenuConfig, loadSettingsMenuCfg, saveSettingsMenuCfg } from './settingsMenuCfg';
 

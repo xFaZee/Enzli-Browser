@@ -145,6 +145,15 @@ fn find_xray_recursive(dir: &PathBuf) -> Option<PathBuf> {
 #[tauri::command]
 pub fn vless_install(app: AppHandle, state: State<'_, VlessState>) -> Result<String, String> {
     vless_stop_inner(&state);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = Command::new("taskkill")
+            .args(["/F", "/IM", "xray.exe"])
+            .creation_flags(0x08000000)
+            .output();
+        std::thread::sleep(Duration::from_millis(120));
+    }
     let dir = xray_dir(&app);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let url = concat!("https://github", ".com/XTLS/Xray-core/releases/latest/download/Xray-windows-64.zip");
@@ -221,6 +230,15 @@ pub fn vless_start(
     let mut f = std::fs::File::create(&cfg_path).map_err(|e| e.to_string())?;
     f.write_all(config_json.as_bytes()).map_err(|e| e.to_string())?;
 
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = Command::new("taskkill")
+            .args(["/F", "/IM", "xray.exe"])
+            .creation_flags(0x08000000)
+            .output();
+        std::thread::sleep(Duration::from_millis(45));
+    }
     let mut cmd = Command::new(&exe);
     cmd.args(["run", "-c", cfg_path.to_str().unwrap_or("config.json")])
         .current_dir(&dir)
@@ -232,7 +250,11 @@ pub fn vless_start(
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000);
     }
-    let child = cmd.spawn().map_err(|e| format!("Не удалось запустить Xray: {}", e))?;
+    let mut child = cmd.spawn().map_err(|e| format!("Не удалось запустить Xray: {}", e))?;
+    std::thread::sleep(Duration::from_millis(120));
+    if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+        return Err(format!("Xray завершился при запуске ({})", status));
+    }
     *state.child.lock().unwrap() = Some(child);
     *state.active_name.lock().unwrap() = name;
     Ok(())
@@ -362,11 +384,11 @@ pub async fn ping_tcp(host: String, port: u16) -> i64 {
 }
 
 #[tauri::command]
-pub fn fetch_sub(url: String) -> Result<String, String> {
+pub fn fetch_sub(url: String, hwid: Option<String>) -> Result<String, String> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let hwid = Command::new("reg")
+        let machine_id = Command::new("reg")
             .args(["query", r"HKLM\SOFTWARE\Microsoft\Cryptography", "/v", "MachineGuid"])
             .creation_flags(0x08000000)
             .output()
@@ -380,6 +402,13 @@ pub fn fetch_sub(url: String) -> Result<String, String> {
             })
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "enzli-win-desktop-001".to_string());
+        if url == "enzli://hwid" {
+            return Ok(machine_id);
+        }
+        let hwid = hwid
+            .map(|s| s.chars().filter(|c| !c.is_control()).collect::<String>().trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(machine_id);
 
         let out = Command::new("curl.exe")
             .args([
@@ -420,5 +449,8 @@ pub fn fetch_sub(url: String) -> Result<String, String> {
         return Ok(serde_json::json!({ "title": title, "userinfo": userinfo, "body": body }).to_string());
     }
     #[cfg(not(windows))]
-    Err("Только Windows".into())
+    {
+        let _ = (url, hwid);
+        Err("Только Windows".into())
+    }
 }

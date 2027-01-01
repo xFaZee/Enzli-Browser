@@ -2318,9 +2318,9 @@ fn drag_win(app: tauri::AppHandle, win_id: Option<String>, url: Option<String>, 
 }
 
 #[tauri::command]
-fn win_control(app: tauri::AppHandle, win_id: Option<String>, action: String) {
+fn win_control(app: tauri::AppHandle, win_id: Option<String>, action: String) -> bool {
     let wid = win_id.unwrap_or_else(|| "main".into());
-    let Some(win) = app.get_window(&wid) else { return; };
+    let Some(win) = app.get_window(&wid) else { return false; };
     match action.as_str() {
         "minimize" => { let _ = win.minimize(); }
         "toggle_maximize" => {
@@ -2352,7 +2352,8 @@ fn win_control(app: tauri::AppHandle, win_id: Option<String>, action: String) {
             }
         }
         _ => {}
-    }
+    };
+    win.is_maximized().unwrap_or(false)
 }
 
 #[tauri::command]
@@ -2476,15 +2477,17 @@ fn set_memory_saver(state: tauri::State<'_, AppState>, minutes: u64, whitelist: 
 fn is_wv_playing_audio(wv: &tauri::Webview) -> bool {
     if let Ok(u) = wv.url() {
         let path_low = u.path().to_ascii_lowercase();
-        if path_low.starts_with("/shorts/") || path_low.starts_with("/watch") || path_low.starts_with("/live") {
+        if path_low.starts_with("/shorts/") || path_low.starts_with("/watch") || path_low.starts_with("/live") || path_low.starts_with("/music") || path_low.starts_with("/audio") {
             return true;
         }
         if let Some(h) = u.host_str() {
             let host = h.to_ascii_lowercase();
             const MEDIA_HOSTS: &[&str] = &[
                 "youtube.com", "youtu.be", "https://youtube.com",
-                "music.yandex.ru", "https://spotify.com", "spotify.com",
-                "soundcloud.com", "twitch.tv", "kick.com"
+                "music.yandex.ru", "https://yandex.com", "music.yandex.by", "music.yandex.kz",
+                "vk.com", "vkvideo.ru", "zvuk.com", "mts-music.ru",
+                "spotify.com", "soundcloud.com", "deezer.com", "https://apple.com",
+                "twitch.tv", "kick.com", "rutube.ru", "ok.ru"
             ];
             if MEDIA_HOSTS.iter().any(|m| host == *m || host.ends_with(&format!(".{m}"))) {
                 return true;
@@ -2506,7 +2509,7 @@ fn is_wv_playing_audio(wv: &tauri::Webview) -> bool {
             }
             let _ = tx.send(res);
         });
-        return rx.recv_timeout(std::time::Duration::from_millis(50)).unwrap_or(false);
+        return rx.recv_timeout(std::time::Duration::from_millis(250)).unwrap_or(false);
     }
     #[cfg(not(windows))]
     false
@@ -2654,6 +2657,29 @@ fn apply_fresh_window_icon(app: &tauri::AppHandle) {
 }
 
 pub fn run() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        vless::restore_system_proxy_if_owned();
+        if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+            let log_dir = std::path::PathBuf::from(local_app).join("com.enzli.browser");
+            let _ = std::fs::create_dir_all(&log_dir);
+            let log_path = log_dir.join("crash.log");
+            if let Ok(meta) = std::fs::metadata(&log_path) {
+                if meta.len() > 256 * 1024 {
+                    let _ = std::fs::remove_file(&log_path);
+                }
+            }
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&log_path) {
+                use std::io::Write;
+                let ts = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let _ = writeln!(f, "[{}] PANIC: {}", ts, info);
+            }
+        }
+        default_hook(info);
+    }));
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
@@ -2796,7 +2822,7 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|win, ev| {
-            if let tauri::WindowEvent::Resized(_) = ev { layout::apply_win(win.app_handle(), win.label()); }
+            if let tauri::WindowEvent::Resized(_) = ev { layout::apply_win(win.app_handle(), win.label()); let _ = win.emit("window-maximized", win.is_maximized().unwrap_or(false)); }
         })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {

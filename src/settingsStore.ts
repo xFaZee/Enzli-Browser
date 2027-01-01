@@ -69,9 +69,56 @@ export function scheduleSettingsPersist() {
   saveTimer = setTimeout(() => { if (base) sync(); }, 250);
 }
 
+export function flushSettingsNow(): Promise<boolean> {
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = null;
+  return sync();
+}
+
+export function sanitizeStorageOnBoot(): void {
+  const safeArray = <T>(key: string, valid: (item: any) => boolean): T[] => {
+    const rawVal = localStorage.getItem(key);
+    if (!rawVal) return [];
+    try {
+      const parsed = JSON.parse(rawVal);
+      if (!Array.isArray(parsed)) {
+        localStorage.setItem(key, '[]');
+        return [];
+      }
+      const clean = parsed.filter(valid);
+      if (clean.length !== parsed.length) {
+        localStorage.setItem(key, JSON.stringify(clean));
+      }
+      return clean;
+    } catch {
+      localStorage.setItem(key, '[]');
+      return [];
+    }
+  };
+
+  const validNodes = safeArray<any>(
+    'enzli.vless_nodes',
+    n => n && typeof n.id === 'string' && typeof n.host === 'string' && n.host.trim().length > 0 && Number.isInteger(Number(n.port)) && Number(n.port) >= 1 && Number(n.port) <= 65535 && typeof n.raw === 'string'
+  );
+  safeArray<any>(
+    'enzli.vless_subs',
+    s => s && typeof s.id === 'string' && typeof s.url === 'string' && s.url.trim().length > 0
+  );
+  safeArray<any>('enzli.bookmarks', b => b && typeof b.url === 'string');
+  safeArray<any>('enzli.chrome_exts', e => e && typeof e.path === 'string');
+  safeArray<string>('enzli.vpn_apps', a => typeof a === 'string' && a.trim().length > 0);
+  safeArray<string>('enzli.route_domains', d => typeof d === 'string' && d.trim().length > 0);
+
+  const actId = localStorage.getItem('enzli.vless_active_id') || '';
+  if (actId && validNodes.length > 0 && !validNodes.some(n => n.id === actId)) {
+    localStorage.removeItem('enzli.vless_active_id');
+  }
+}
+
 export function installSettingsPersistence() {
   if (installed) return;
   installed = true;
+  sanitizeStorageOnBoot();
   const origSet = localStorage.setItem.bind(localStorage);
   const origRem = localStorage.removeItem.bind(localStorage);
 

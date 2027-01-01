@@ -1,3 +1,4 @@
+import { ErrorBoundary } from './ErrorBoundary';
 import { subscribeUpdate } from './updater';
 import { CloudVaultPanel } from './CloudVaultPanel';
 import React, { useEffect, useState } from 'react';
@@ -236,7 +237,7 @@ export default function InternalPages({ url, onOpen }: { url: string; onOpen: (u
           {sec === EXTENSIONS_URL && <ExtensionsPanel />}
           {sec === 'cloud' && <CloudVaultPanel onOpen={onOpen} />}
           {sec === 'hotkeys' && <HotkeysSettingsCard />}
-          {(sec === 'about' || sec === 'startup' || sec === 'search' || sec === 'privacy' || sec === 'appearance') && <SettingsPanel sec={sec} onOpen={onOpen} />}
+          {(sec === 'about' || sec === 'startup' || sec === 'search' || sec === 'privacy' || sec === 'appearance') && <ErrorBoundary name="Настройки" resetKeys={['enzli.vless_nodes', 'enzli.vless_subs']}><SettingsPanel sec={sec} onOpen={onOpen} /></ErrorBoundary>}
         </section>
       </div>
     </div>

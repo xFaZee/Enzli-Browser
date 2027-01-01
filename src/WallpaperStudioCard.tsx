@@ -1,4 +1,4 @@
-﻿import React, { useState } from 'react';
+import React, { useState } from 'react';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { ChevronDown, ChevronRight, Film, Image as ImageIcon, Pipette, Trash2, Upload } from 'lucide-react';
 import { WALLPAPER_PRESETS, WallpaperConfig, extractDominantHex, loadWallpaperCfg, saveWallpaperCfg } from './wallpaperCfg';

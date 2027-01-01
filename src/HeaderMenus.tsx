@@ -1,7 +1,7 @@
 import { getAllThemes } from './themes';
 import React, { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
+import { emit, listen } from '@tauri-apps/api/event';
 import {
   Bookmark, ChevronDown, ChevronRight, Download, Globe2, Play, Power, Search,
   Folder, FolderPlus, Puzzle, X
@@ -10,7 +10,8 @@ import {
   BOOKMARKS_URL, DOWNLOADS_URL, EXTENSIONS_URL, SETTINGS_URL,
   NEWTAB, Favicon, Tab, loadJson, saveJson
 } from './shared';
-import { SavedSubscription, VlessNode, buildBypassString, buildXrayConfig } from './vless';
+import { SavedSubscription, VlessNode, buildBypassString, buildXrayConfig, sourceOf } from './vless';
+import { flushSettingsNow } from './settingsStore';
 
 const fmtB = (b: number) => {
   if (!b || b <= 0) return '';
@@ -467,49 +468,75 @@ export function VpnPanelPopup({ onCloseAll, onOpenUrl, onSyncMain }: { onCloseAl
   const [subFilter, setSubFilter] = useState('all');
   const [q, setQ] = useState('');
   const [busy, setBusy] = useState(false);
+  const [errMsg, setErrMsg] = useState('');
 
   const reload = () => {
     try { setNodes(JSON.parse(localStorage.getItem('enzli.vless_nodes') || '[]')); } catch {}
     try { setSubs(JSON.parse(localStorage.getItem('enzli.vless_subs') || '[]')); } catch {}
     setActiveId(localStorage.getItem('enzli.vless_active_id') || '');
-    invoke<any>('vless_status').then(s => { if (s) setRunning(Boolean(s.running)); }).catch(() => {});
+    invoke<any>('vless_status').then(s => {
+      if (!s) return;
+      const on = Boolean(s.running);
+      setRunning(on);
+      if (!on && localStorage.getItem('enzli.proxy_service') !== 'socks') {
+        localStorage.setItem('enzli.proxy_on', '0');
+      }
+    }).catch(() => {});
   };
 
   useEffect(() => {
     reload();
-    const un = listen('overlay-header-popup', reload);
-    return () => { un.then(f => f()); };
+    const un1 = listen('overlay-header-popup', reload);
+    const un2 = listen('vpn-state-changed', reload);
+    return () => { un1.then(f => f()); un2.then(f => f()); };
   }, []);
 
   const connectNode = async (node: VlessNode) => {
     if (busy) return;
     setBusy(true);
+    setErrMsg('');
     try {
       const appMode = (localStorage.getItem('enzli.vpn_app_mode') as any) || 'all';
       const apps = (() => { try { return JSON.parse(localStorage.getItem('enzli.vpn_apps') || '[]'); } catch { return []; } })();
       const routeMode = localStorage.getItem('enzli.route_mode') || 'ru';
       const customDomains = (() => { try { return JSON.parse(localStorage.getItem('enzli.route_domains') || '[]'); } catch { return []; } })();
-      const cfgJson = buildXrayConfig(node, 10808, { httpPort: 10809, appMode, apps, routeMode, customDomains });
-      await invoke('vless_start', { configJson: cfgJson, name: node.name });
+      const makeCfg = (noInsecure: boolean) => buildXrayConfig(node, 10808, { httpPort: 10809, appMode, apps, routeMode, customDomains, noInsecure });
+      const first = makeCfg(false);
+      try {
+        await invoke('vless_start', { configJson: first, name: node.name });
+      } catch (e) {
+        if (!first.includes('"allowInsecure"')) throw e;
+        await invoke('vless_start', { configJson: makeCfg(true), name: node.name });
+      }
+      const svc = sourceOf(node);
       localStorage.setItem('enzli.vless_active_id', node.id);
       localStorage.setItem('enzli.proxy_on', '1');
-      localStorage.setItem('enzli.proxy_tab', 'vless');
+      localStorage.setItem('enzli.proxy_service', svc);
+      localStorage.setItem('enzli.proxy_tab', svc);
       setActiveId(node.id);
       setRunning(true);
       if (localStorage.getItem('enzli.vpn_system_wide') === '1') {
         await invoke('set_system_vpn_proxy', { enabled: true, httpPort: 10809, bypass: buildBypassString(routeMode, customDomains) }).catch(() => {});
       }
+      await flushSettingsNow();
+      emit('vpn-state-changed').catch(() => {});
       onSyncMain();
-    } catch {}
+    } catch (e: any) {
+      setErrMsg(String(e));
+    }
     setBusy(false);
   };
 
   const stopVpn = async () => {
     if (busy) return;
     setBusy(true);
+    setErrMsg('');
     await invoke('vless_stop').catch(() => {});
+    await invoke('set_system_vpn_proxy', { enabled: false, httpPort: 10809, bypass: '' }).catch(() => {});
     localStorage.setItem('enzli.proxy_on', '0');
     setRunning(false);
+    await flushSettingsNow();
+    emit('vpn-state-changed').catch(() => {});
     onSyncMain();
     setBusy(false);
   };
@@ -550,13 +577,14 @@ export function VpnPanelPopup({ onCloseAll, onOpenUrl, onSyncMain }: { onCloseAl
         </div>
       </div>
 
+      {errMsg && <div className="px-3 py-1.5 bg-red-500/15 border-b border-red-500/30 text-[10.5px] text-red-300 truncate">{errMsg}</div>}
       {curNode && (
         <div className="px-3 py-1.5 bg-(--a)/12 border-b border-(--a)/30 flex items-center justify-between gap-2 shrink-0">
           <div className="min-w-0">
             <div className="text-[9.5px] uppercase tracking-wider text-(--a) font-semibold">{running ? '● Активный сервер' : '○ Выбранный сервер'}</div>
             <div className="text-[11px] font-medium text-white truncate">{curNode.name}</div>
           </div>
-          <span className="text-[9.5px] font-mono text-zinc-400 uppercase shrink-0">{curNode.proto}</span>
+          <div className="flex items-center gap-1 shrink-0"><span className="px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-[9px] text-zinc-300">{sourceOf(curNode) === 'happ' ? 'Happ' : 'v2rayN'}</span><span className="text-[9.5px] font-mono text-zinc-400 uppercase">{curNode.proto}</span></div>
         </div>
       )}
 
@@ -577,7 +605,7 @@ export function VpnPanelPopup({ onCloseAll, onOpenUrl, onSyncMain }: { onCloseAl
                 onClick={() => setSubFilter(s.id)}
                 className={`h-5 px-2 rounded text-[10px] max-w-[120px] truncate cursor-pointer ${subFilter === s.id ? 'bg-(--a) text-black font-semibold' : 'bg-zinc-900 text-zinc-300 hover:text-white'}`}
               >
-                {s.name}
+                {s.name}{sourceOf(s) === 'happ' ? ' · Happ' : ''}
               </button>
             ))}
           </div>

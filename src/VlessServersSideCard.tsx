@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { Activity, Globe2, Play, RefreshCw, Search, Square, Trash2 } from 'lucide-react';
-import { SavedSubscription, VlessNode, getCachedVlessNodes, getCachedVlessSubs, setCachedVlessNodes, setCachedVlessSubs } from './vless';
+import { listen } from '@tauri-apps/api/event';
+import { Activity, Globe2, Play, RefreshCw, Search, Trash2, PowerOff } from 'lucide-react';
+import { SavedSubscription, VlessNode, getCachedVlessNodes, getCachedVlessSubs, setCachedVlessNodes, setCachedVlessSubs, sourceOf } from './vless';
+import { flushSettingsNow } from './settingsStore';
 
 const COUNTRY_RULES: Array<{ code: string; label: string; re: RegExp }> = [
   { code: 'AT', label: '🇦🇹 Австрия', re: /(^|[^a-zа-я])(at|austria|австри[яию]|vienna|вена)([^a-zа-я]|$)/i },
@@ -40,8 +42,14 @@ export function VlessServersSideCard() {
   const [search, setSearch] = useState('');
   const [busy, setBusy] = useState(false);
   const [renderLimit, setRenderLimit] = useState(35);
+  const [tab, setTab] = useState(() => localStorage.getItem('enzli.proxy_tab') || 'vless');
+  const source = tab === 'happ' ? 'happ' : 'v2ray';
+  const srcNodes = useMemo(() => nodes.filter(n => sourceOf(n) === source), [nodes, source]);
+  const srcSubs = subs.filter(s => sourceOf(s) === source);
+  useEffect(() => { setActiveSubId('all'); setCountryFilter('ALL'); setRenderLimit(35); }, [source]);
 
   const syncFromStorage = () => {
+    setTab(localStorage.getItem('enzli.proxy_tab') || 'vless');
     setNodes(getCachedVlessNodes());
     setSubs(getCachedVlessSubs());
     setActiveNodeId(localStorage.getItem('enzli.vless_active_id') || '');
@@ -50,7 +58,9 @@ export function VlessServersSideCard() {
 
   useEffect(() => {
     syncFromStorage();
+    const unGlobal = listen('vpn-state-changed', syncFromStorage);
     window.addEventListener('enzli-vless-sync', syncFromStorage);
+    window.addEventListener('enzli-ui-change', syncFromStorage);
     const pollStatus = () => {
       setActiveNodeId(localStorage.getItem('enzli.vless_active_id') || '');
       invoke<any>('vless_status').then(s => { if (s) setRunning(Boolean(s.running)); }).catch(() => {});
@@ -58,6 +68,8 @@ export function VlessServersSideCard() {
     const id = setInterval(pollStatus, 4000);
     return () => {
       window.removeEventListener('enzli-vless-sync', syncFromStorage);
+      unGlobal.then(f => f());
+      window.removeEventListener('enzli-ui-change', syncFromStorage);
       clearInterval(id);
     };
   }, []);
@@ -70,30 +82,35 @@ export function VlessServersSideCard() {
 
   const stopTunnel = () => window.dispatchEvent(new Event('enzli-vless-stop'));
 
-  const removeNode = (id: string) => {
-    const next = nodes.filter(x => x.id !== id);
-    setNodes(next);
-    setCachedVlessNodes(next);
+  const commit = (nextNodes: VlessNode[], nextSubs?: SavedSubscription[]) => {
+    const activeId = localStorage.getItem('enzli.vless_active_id');
+    if (activeId && !nextNodes.some(n => n.id === activeId)) {
+      localStorage.removeItem('enzli.vless_active_id');
+      setActiveNodeId('');
+    }
+    if (nextSubs) { setSubs(nextSubs); setCachedVlessSubs(nextSubs); }
+    setNodes(nextNodes);
+    setCachedVlessNodes(nextNodes);
     window.dispatchEvent(new Event('enzli-vless-sync'));
+    flushSettingsNow();
   };
+
+  const removeNode = (id: string) => commit(getCachedVlessNodes().filter(x => x.id !== id));
 
   const removeSelectedSub = () => {
     if (activeSubId === 'all' || activeSubId === 'manual') return;
-    const nextSubs = subs.filter(s => s.id !== activeSubId);
-    const nextNodes = nodes.filter(n => n.subId !== activeSubId);
-    setSubs(nextSubs);
-    setNodes(nextNodes);
-    setCachedVlessSubs(nextSubs);
-    setCachedVlessNodes(nextNodes);
+    commit(
+      getCachedVlessNodes().filter(n => n.subId !== activeSubId),
+      getCachedVlessSubs().filter(s => s.id !== activeSubId),
+    );
     setActiveSubId('all');
-    window.dispatchEvent(new Event('enzli-vless-sync'));
   };
 
-  const subScoped = useMemo(() => nodes.filter(n => {
+  const subScoped = useMemo(() => srcNodes.filter(n => {
     if (activeSubId === 'manual') return !n.subId;
     if (activeSubId !== 'all') return n.subId === activeSubId;
     return true;
-  }), [nodes, activeSubId]);
+  }), [srcNodes, activeSubId]);
 
   const countries = useMemo(() => {
     const map = new Map<string, { code: string; label: string; count: number }>();
@@ -138,12 +155,12 @@ export function VlessServersSideCard() {
       );
       setNodes(prev => prev.map(n => (results.has(n.id) ? { ...n, ping: results.get(n.id) } : n)));
     }
-    const finalNodes = nodes.map(n => (results.has(n.id) ? { ...n, ping: results.get(n.id) } : n));
+    const finalNodes = getCachedVlessNodes().map(n => (results.has(n.id) ? { ...n, ping: results.get(n.id) } : n));
     setCachedVlessNodes(finalNodes);
     setBusy(false);
   };
 
-  if (nodes.length === 0 && subs.length === 0) return null;
+  if (tab === 'socks' || (srcNodes.length === 0 && srcSubs.length === 0)) return null;
   const selectedSubObj = subs.find(s => s.id === activeSubId);
   return (
     <div className="p-4 rounded-lg bg-[#0c0c12] border border-zinc-800 space-y-3">
@@ -182,7 +199,7 @@ export function VlessServersSideCard() {
               title="Остановить туннель"
               className="h-7 px-2 rounded-lg bg-red-500/15 border border-red-500/40 text-red-300 text-[11px] flex items-center gap-1 cursor-pointer"
             >
-              <Square className="w-3 h-3" />
+              <PowerOff className="w-3 h-3" />
             </button>
           )}
         </div>
@@ -196,10 +213,10 @@ export function VlessServersSideCard() {
           title="Выбор подписки"
         >
           <option value="all">Подписки</option>
-          {subs.map(s => (
+          {srcSubs.map(s => (
             <option key={s.id} value={s.id}>{s.name} ({nodes.filter(n => n.subId === s.id).length})</option>
           ))}
-          {nodes.some(n => !n.subId) && <option value="manual">Вручную ({nodes.filter(n => !n.subId).length})</option>}
+          {srcNodes.some(n => !n.subId) && <option value="manual">Вручную ({srcNodes.filter(n => !n.subId).length})</option>}
         </select>
 
         <select

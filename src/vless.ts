@@ -1,4 +1,8 @@
-﻿export interface VlessNode {
+export type VlessSource = 'v2ray' | 'happ';
+export const sourceOf = (x: { source?: VlessSource }): VlessSource => (x.source === 'happ' ? 'happ' : 'v2ray');
+
+export interface VlessNode {
+  source?: VlessSource;
   id: string;
   proto: 'vless' | 'vmess' | 'trojan' | 'ss';
   name: string;
@@ -63,6 +67,7 @@ export function parseProxyLine(line: string): VlessNode | null {
 }
 
 export interface SavedSubscription {
+  source?: VlessSource;
   id: string;
   name: string;
   url: string;
@@ -183,6 +188,11 @@ function xrayJsonOutboundToNode(cfgObj: any, fallbackName = ''): VlessNode | nul
         if (stream.wsSettings.path) q.set('path', String(stream.wsSettings.path));
         if (stream.wsSettings.headers?.Host) q.set('host', String(stream.wsSettings.headers.Host));
       }
+      if (net === 'httpupgrade' && stream.httpupgradeSettings) {
+        if (stream.httpupgradeSettings.path) q.set('path', String(stream.httpupgradeSettings.path));
+        if (stream.httpupgradeSettings.host) q.set('host', String(stream.httpupgradeSettings.host));
+      }
+      if (tlsObj.allowInsecure) q.set('allowInsecure', '1');
       if (net === 'grpc' && stream.grpcSettings?.serviceName) {
         q.set('serviceName', String(stream.grpcSettings.serviceName));
       }
@@ -277,9 +287,23 @@ export interface AppTunnelOpts {
   apps?: string[];
   routeMode?: string;
   customDomains?: string[];
+  noInsecure?: boolean;
 }
 
+const asciiDomain = (d: string): string => {
+  if (!/[^\x00-\x7f]/.test(d)) return d;
+  const [, prefix = '', rest] = d.match(/^(domain:|full:)?(.*)$/)!;
+  return prefix + new URL(`http://${rest}`).hostname;
+};
+
 export function buildXrayConfig(node: VlessNode, socksPort = 10808, opts?: AppTunnelOpts): string {
+  if (!node || !node.host || !node.host.trim()) {
+    throw new Error('Некорректный сервер: пустой адрес хоста');
+  }
+  const safePort = Number(node.port);
+  if (!Number.isInteger(safePort) || safePort < 1 || safePort > 65535) {
+    throw new Error(`Некорректный порт сервера: ${node.port}`);
+  }
   let outbound: any = null;
 
   if (node.proto === 'vless' || node.proto === 'trojan') {
@@ -304,6 +328,7 @@ export function buildXrayConfig(node: VlessNode, socksPort = 10808, opts?: AppTu
         serverName: sni,
         fingerprint: fp,
         alpn: p.get('alpn') ? p.get('alpn')!.split(',') : undefined,
+        allowInsecure: !opts?.noInsecure && ['1', 'true'].includes(p.get('allowInsecure') || p.get('insecure') || '') ? true : undefined,
       };
     }
     if (net === 'ws') {
@@ -321,22 +346,22 @@ export function buildXrayConfig(node: VlessNode, socksPort = 10808, opts?: AppTu
       streamSettings.xhttpSettings = {
         path: p.get('path') || '/',
         host: p.get('host') || '',
+        mode: p.get('mode') || undefined,
       };
+    } else if (net === 'httpupgrade') {
+      streamSettings.httpupgradeSettings = { path: p.get('path') || '/', host: p.get('host') || sni };
     }
 
     if (node.proto === 'vless') {
+      const flowVal = p.get('flow') || '';
       outbound = {
         protocol: 'vless',
         settings: {
-          vnext: [{
-            address: node.host,
-            port: node.port,
-            users: [{
-              id: decodeURIComponent(u.username),
-              encryption: p.get('encryption') || 'none',
-              flow: p.get('flow') || '',
-            }],
-          }],
+          address: node.host,
+          port: node.port,
+          id: decodeURIComponent(u.username),
+          encryption: p.get('encryption') || 'none',
+          ...(flowVal ? { flow: flowVal } : {}),
         },
         streamSettings,
       };
@@ -359,12 +384,21 @@ export function buildXrayConfig(node: VlessNode, socksPort = 10808, opts?: AppTu
     const sec = obj.tls === 'tls' ? 'tls' : 'none';
     const streamSettings: any = { network: net, security: sec };
     if (sec === 'tls') {
-      streamSettings.tlsSettings = { serverName: obj.sni || obj.host || node.host, fingerprint: 'chrome' };
+      streamSettings.tlsSettings = {
+        serverName: obj.sni || obj.host || node.host,
+        fingerprint: obj.fp || 'chrome',
+        allowInsecure: !opts?.noInsecure && ['1', 'true'].includes(String(obj.allowInsecure ?? obj.insecure ?? '')) ? true : undefined,
+      };
     }
     if (net === 'ws') {
       streamSettings.wsSettings = { path: obj.path || '/', headers: obj.host ? { Host: obj.host } : undefined };
     } else if (net === 'grpc') {
       streamSettings.grpcSettings = { serviceName: obj.path || '' };
+    } else if (net === 'httpupgrade') {
+      streamSettings.httpupgradeSettings = { path: obj.path || '/', host: obj.host || node.host };
+    } else if (net === 'xhttp' || net === 'splithttp') {
+      streamSettings.network = 'xhttp';
+      streamSettings.xhttpSettings = { path: obj.path || '/', host: obj.host || '' };
     }
     outbound = {
       protocol: 'vmess',
@@ -408,9 +442,9 @@ export function buildXrayConfig(node: VlessNode, socksPort = 10808, opts?: AppTu
   ];
 
   if (opts?.routeMode === 'ru') {
-    rules.push({ type: 'field', domain: ['domain:ru', 'domain:рф', 'domain:su'], outboundTag: 'direct' });
+    rules.push({ type: 'field', domain: ['domain:ru', 'domain:xn--p1ai', 'domain:su'], outboundTag: 'direct' });
   } else if (opts?.routeMode === 'selected') {
-    const doms = (opts?.customDomains || []).map(d => d.trim().replace(/^https?:\/\//i, '').split('/')[0]).filter(Boolean);
+    const doms = (opts?.customDomains || []).map(d => d.trim().replace(/^https?:\/\//i, '').split('/')[0]).filter(Boolean).map(asciiDomain);
     if (doms.length > 0) {
       rules.push({ type: 'field', domain: doms, outboundTag: 'proxy' });
     }
@@ -438,7 +472,7 @@ export function buildXrayConfig(node: VlessNode, socksPort = 10808, opts?: AppTu
 
 export const RU_BYPASS_LIST = [
   'localhost', '127.0.0.1', '192.168.*', '10.*', '172.16.*',
-  '*.ru', '*.рф', '*.su',
+  '*.ru', '*.рф', '*.xn--p1ai', '*.su',
   'yandex.ru', '*.yandex.ru', 'ya.ru', '*.ya.ru',
   'vk.com', '*.vk.com', 'vk.ru', '*.vk.ru', 'ok.ru', '*.ok.ru',
   'gosuslugi.ru', '*.gosuslugi.ru', 'mos.ru', '*.mos.ru',

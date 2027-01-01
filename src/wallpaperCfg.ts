@@ -1,4 +1,4 @@
-﻿export interface WallpaperConfig {
+export interface WallpaperConfig {
   mode: string;
   bgAccent: string; // 'obsidian' | 'matrix' | 'aurora' | 'eclipse' | 'cybergrid' | 'nebula' | 'custom'
   customFile: string;

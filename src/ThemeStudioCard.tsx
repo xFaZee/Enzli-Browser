@@ -1,4 +1,4 @@
-﻿import { convertFileSrc, invoke } from '@tauri-apps/api/core';
+import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import React from 'react';
 import { Palette, Copy, Download, Upload, X } from 'lucide-react';
 import {
