@@ -3,7 +3,7 @@ import React, { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { emit, listen } from '@tauri-apps/api/event';
 import {
-  Bookmark, ChevronDown, ChevronRight, Download, Globe2, Play, Power, Search,
+  Bookmark, Bot, ChevronDown, ChevronRight, Download, Globe2, Play, Power, Search,
   Folder, FolderPlus, Puzzle, X
 } from 'lucide-react';
 import {
@@ -246,7 +246,28 @@ export function ExtensionsPanelPopup({ activeUrl = '', onCloseAll, onOpenUrl, on
       </div>
       <div className="flex-1 overflow-y-auto divide-y divide-zinc-800/60">
                         
-        {localStorage.getItem('enzli.pin_burner') !== '0' && (
+        {localStorage.getItem('enzli.pin_ai') === '1' && (
+          <div className="p-3 bg-(--bg-card)/90 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-zinc-100">Enzli <span className="text-(--a)">AI Core</span></div>
+              <div className="text-[10px] text-zinc-400 truncate">Пересказ, перевод, поиск и расчёты</div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                onCloseAll();
+                const next = localStorage.getItem('enzli.ai_open') === '1' ? '0' : '1';
+                localStorage.setItem('enzli.ai_open', next);
+                window.dispatchEvent(new Event('enzli-ui-change'));
+              }}
+              className="h-7 px-2.5 rounded-lg bg-(--a) text-black font-semibold text-[11px] cursor-pointer shrink-0"
+            >
+              Чат
+            </button>
+          </div>
+        )}
+
+        {localStorage.getItem('enzli.pin_burner') === '1' && (
           <div className="p-3 bg-(--bg-card)/90 flex items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="text-xs font-medium text-zinc-100">Enzli <span className="text-(--a)">Burner Mail</span></div>
@@ -270,7 +291,7 @@ export function ExtensionsPanelPopup({ activeUrl = '', onCloseAll, onOpenUrl, on
             </button>
           </div>
         )}
-        {localStorage.getItem('enzli.pin_ghost') !== '0' && (
+        {localStorage.getItem('enzli.pin_ghost') === '1' && (
           <div className="p-3 bg-(--bg-card)/90 flex items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="text-xs font-medium text-zinc-100">Ghost <span className="text-(--a)">Identity</span></div>
@@ -301,7 +322,7 @@ export function ExtensionsPanelPopup({ activeUrl = '', onCloseAll, onOpenUrl, on
             </div>
           </div>
         )}
-        {localStorage.getItem('enzli.pin_osint') !== '0' && (
+        {localStorage.getItem('enzli.pin_osint') === '1' && (
           <div className="p-3 bg-(--bg-card)/90 space-y-2">
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
@@ -915,30 +936,82 @@ export function VpnPanelPopup({ onCloseAll, onOpenUrl, onSyncMain }: { onCloseAl
   );
 }
 
-export function RightHeaderMenus({ dls, tabs, showCountBtn, dlMenu, extMenu, vpnMenu, vpnVisible, vpnActive, tabsMenu, extPopupUrl, onToggleDl, onToggleExt, onToggleVpn, onToggleTabs }: any) {
+export function RightHeaderMenus({
+  dls, tabs, showCountBtn, dlMenu, extMenu, vpnMenu, vpnVisible, vpnActive, tabsMenu, extPopupUrl,
+  onToggleDl, onToggleExt, onToggleVpn, onToggleTabs,
+  order, btnCls = 'w-7 h-7', iconCls = 'w-3.5 h-3.5', countH = 'h-7'
+}: any) {
+  const items: { id: string; on: boolean }[] = Array.isArray(order) && order.length > 0
+    ? order
+    : [
+        { id: 'dl', on: true },
+        { id: 'vpn', on: true },
+        { id: 'ext', on: true },
+        { id: 'tabs', on: showCountBtn !== false },
+      ];
+
   return (
     <>
-      <button type="button" onClick={e => onToggleDl(e.currentTarget.getBoundingClientRect())} title="Загрузки" className={`w-7 h-7 rounded flex items-center justify-center relative cursor-pointer ${dlMenu ? 'bg-(--a)/20 text-white border border-(--a)/60' : 'text-zinc-400 hover:bg-zinc-800/80 hover:text-white'}`}>
-        <Download className="w-3.5 h-3.5" />
-        {dls.some((d: any) => d.status === 'loading') && <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-(--a) animate-ping" />}
-      </button>
-      {vpnVisible && (
-        <button
-          type="button"
-          onClick={e => onToggleVpn(e.currentTarget.getBoundingClientRect())}
-          title={vpnActive ? 'VPN Туннель активен · Выбрать сервер' : 'VPN Туннель · Выбрать сервер'}
-          className={`w-7 h-7 rounded flex items-center justify-center relative cursor-pointer ${vpnMenu ? 'bg-(--a)/20 text-white border border-(--a)/60' : vpnActive ? 'bg-(--a)/15 text-(--a) border border-(--a)/45 hover:bg-(--a)/25' : 'text-zinc-400 hover:bg-zinc-800/80 hover:text-white'}`}
-        >
-          <Globe2 className="w-3.5 h-3.5" />
-          {vpnActive && <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-400" />}
-        </button>
-      )}
-      <button type="button" onClick={e => onToggleExt(e.currentTarget.getBoundingClientRect())} title="Расширения" className={`w-7 h-7 rounded flex items-center justify-center cursor-pointer ${extMenu || extPopupUrl ? 'bg-(--a)/20 text-white border border-(--a)/60' : 'text-zinc-400 hover:bg-zinc-800/80 hover:text-white'}`}>
-        <Puzzle className="w-3.5 h-3.5" />
-      </button>
-      {showCountBtn && (
-        <button type="button" onClick={e => onToggleTabs(e.currentTarget.getBoundingClientRect())} className={`h-7 px-2 rounded border text-[11px] cursor-pointer ${tabsMenu ? 'bg-(--a)/20 border-(--a) text-white' : 'bg-zinc-900 border-zinc-800 text-zinc-300'}`}>{tabs.length}</button>
-      )}
+      {items.map(it => {
+        if (!it.on) return null;
+        if (it.id === 'dl') {
+          return (
+            <button key="dl" type="button" onClick={e => onToggleDl(e.currentTarget.getBoundingClientRect())} title="Загрузки" className={`${btnCls} rounded flex items-center justify-center relative cursor-pointer ${dlMenu ? 'bg-(--a)/20 text-white border border-(--a)/60' : 'text-zinc-400 hover:bg-zinc-800/80 hover:text-white'}`}>
+              <Download className={iconCls} />
+              {dls.some((d: any) => d.status === 'loading') && <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-(--a) animate-ping" />}
+            </button>
+          );
+        }
+        if (it.id === 'vpn' && vpnVisible) {
+          return (
+            <button
+              key="vpn"
+              type="button"
+              onClick={e => onToggleVpn(e.currentTarget.getBoundingClientRect())}
+              title={vpnActive ? 'VPN Туннель активен · Выбрать сервер' : 'VPN Туннель · Выбрать сервер'}
+              className={`${btnCls} rounded flex items-center justify-center relative cursor-pointer ${vpnMenu ? 'bg-(--a)/20 text-white border border-(--a)/60' : vpnActive ? 'bg-(--a)/15 text-(--a) border border-(--a)/45 hover:bg-(--a)/25' : 'text-zinc-400 hover:bg-zinc-800/80 hover:text-white'}`}
+            >
+              <Globe2 className={iconCls} />
+              {vpnActive && <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-400" />}
+            </button>
+          );
+        }
+        if (it.id === 'ext' && localStorage.getItem('enzli.pin_ai') === '1') {
+          const aiIsOpen = localStorage.getItem('enzli.ai_open') === '1';
+          return (
+            <React.Fragment key="ext-ai">
+              <button
+                type="button"
+                onClick={() => {
+                  const next = localStorage.getItem('enzli.ai_open') === '1' ? '0' : '1';
+                  localStorage.setItem('enzli.ai_open', next);
+                  window.dispatchEvent(new Event('enzli-ui-change'));
+                }}
+                title="Enzli AI Core"
+                className={`${btnCls} rounded flex items-center justify-center cursor-pointer ${aiIsOpen ? 'bg-(--a)/20 text-white border border-(--a)/60' : 'text-zinc-400 hover:bg-zinc-800/80 hover:text-white'}`}
+              >
+                <Bot className={iconCls} />
+              </button>
+              <button key="ext" type="button" onClick={e => onToggleExt(e.currentTarget.getBoundingClientRect())} title="Расширения" className={`${btnCls} rounded flex items-center justify-center cursor-pointer ${extMenu || extPopupUrl ? 'bg-(--a)/20 text-white border border-(--a)/60' : 'text-zinc-400 hover:bg-zinc-800/80 hover:text-white'}`}>
+                <Puzzle className={iconCls} />
+              </button>
+            </React.Fragment>
+          );
+        }
+        if (it.id === 'ext') {
+          return (
+            <button key="ext" type="button" onClick={e => onToggleExt(e.currentTarget.getBoundingClientRect())} title="Расширения" className={`${btnCls} rounded flex items-center justify-center cursor-pointer ${extMenu || extPopupUrl ? 'bg-(--a)/20 text-white border border-(--a)/60' : 'text-zinc-400 hover:bg-zinc-800/80 hover:text-white'}`}>
+              <Puzzle className={iconCls} />
+            </button>
+          );
+        }
+        if (it.id === 'tabs' && showCountBtn) {
+          return (
+            <button key="tabs" type="button" onClick={e => onToggleTabs(e.currentTarget.getBoundingClientRect())} className={`${countH} px-2 rounded border text-[11px] cursor-pointer ${tabsMenu ? 'bg-(--a)/20 border-(--a) text-white' : 'bg-zinc-900 border-zinc-800 text-zinc-300'}`}>{tabs.length}</button>
+          );
+        }
+        return null;
+      })}
     </>
   );
 }

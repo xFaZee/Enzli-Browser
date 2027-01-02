@@ -7,10 +7,12 @@ import { EnzliShieldLogo } from './shared';
 
 export function AboutUpdateCard({
   onOpenUrl,
+  onOpenNewTab,
   onExportBackup,
   onImportBackup,
 }: {
   onOpenUrl?: (u: string) => void;
+  onOpenNewTab?: (u: string) => void;
   onExportBackup?: (password?: string) => Promise<boolean> | void;
   onImportBackup?: (password?: string) => Promise<boolean> | void;
 }) {
@@ -50,8 +52,8 @@ export function AboutUpdateCard({
   };
 
   const loadGithubRelease = () => {
-    fetch('https://github.com', { headers: { Accept: 'application/vnd.github+json' } })
-      .then(r => (r.ok ? r.json() : fetch('https://github.com').then(r2 => r2.json()).then(arr => (Array.isArray(arr) ? arr[0] : null))))
+    fetch('https://github.com/xFaZee/Enzli-Browser', { headers: { Accept: 'application/vnd.github+json' } })
+      .then(r => (r.ok ? r.json() : fetch('https://github.com/xFaZee/Enzli-Browser').then(r2 => r2.json()).then(arr => (Array.isArray(arr) ? arr[0] : null))))
       .then(data => {
         if (data?.tag_name) {
           setGhRel({
@@ -417,7 +419,7 @@ export function AboutUpdateCard({
           <div className="pt-2 border-t border-zinc-800/80 grid grid-cols-2 gap-2">
             <button
               type="button"
-              onClick={() => onOpenUrl?.('https://duckdns.org')}
+              onClick={() => (onOpenNewTab || onOpenUrl)?.('https://enzli-browser.duckdns.org/')}
               className="h-8 px-3 rounded-lg border border-zinc-800 hover:border-(--a)/60 bg-[#08080c] text-xs text-zinc-200 flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <ExternalLink className="w-3.5 h-3.5 text-(--a)" />
@@ -425,7 +427,7 @@ export function AboutUpdateCard({
             </button>
             <button
               type="button"
-              onClick={() => onOpenUrl?.('https://github.com')}
+              onClick={() => (onOpenNewTab || onOpenUrl)?.('https://github.com/xFaZee/Enzli-Browser')}
               className="h-8 px-3 rounded-lg border border-zinc-800 hover:border-(--a)/60 bg-[#08080c] text-xs text-zinc-200 flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <ExternalLink className="w-3.5 h-3.5 text-(--a)" />

@@ -1,3 +1,4 @@
+import { DEFAULT_NAV_ITEMS, DEFAULT_RIGHT_ITEMS, loadOrderList } from './HeaderBarCard';
 import { ErrorBoundary } from './ErrorBoundary';
 import { flushSettingsNow, installSettingsPersistence, restoreSettingsFromDisk } from './settingsStore';
 import { buildXrayConfig, VlessNode, sourceOf } from './vless';
@@ -10,11 +11,11 @@ import React, { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { emit, listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { Briefcase, ChevronDown, Code2, Film, Folder, FolderOpen, Gamepad2, GraduationCap, Heart, LayoutGrid, Moon, Music, ShoppingBag, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Copy, Home, Minus,
-  Plus, RotateCw, Search, ArrowLeftRight, Columns2, Settings, Square, X } from 'lucide-react';
+import { Briefcase, ChevronDown, Code2, Film, Folder, FolderOpen, Gamepad2, GraduationCap, Heart, LayoutGrid, Moon, Music, ShoppingBag, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Copy, Home, Minus, Plus, RotateCw, Search, ArrowLeftRight, Columns2, Settings, Square, X, Shield, Globe2 } from 'lucide-react';
 import NewTabPage from './NewTabPage';
 import InternalPages, { pushHistory, updateHistoryTitle } from './InternalPages';
 import { BookmarksDropdown, BookmarksPanel, DownloadsPanel, ExtensionsPanelPopup, RightHeaderMenus, TabsPanelPopup, VpnPanelPopup } from './HeaderMenus';
+import { AiBrowserAction, AiCopilotPanel } from './AiCopilotPanel';
 import {
   NEWTAB, SETTINGS_URL, FOLDER_COLORS, FOLDER_ICON_LIST, Favicon, ObsidianShard, Tab, TabFolder, renderFolderGlyph,
   formatDisplayUrl, isSearchInput, isWeb, loadJson, repairMojibake, saveJson, toUrl
@@ -46,7 +47,10 @@ function readPrivacyCfg(topH: number) {
     strip_referrer: localStorage.getItem('enzli.referrer') === '1',
     https_only: localStorage.getItem('enzli.https') === '1',
     doh_url: localStorage.getItem('enzli.doh') || '',
-    top_height: topH,
+    top_height: (localStorage.getItem('enzli.header_layout') || 'classic') === 'two_row' ? (Number(localStorage.getItem('enzli.header_h') || '50') === 40 ? 72 : Number(localStorage.getItem('enzli.header_h') || '50') === 58 ? 86 : 76) : Number(localStorage.getItem('enzli.header_h') || (localStorage.getItem('enzli.compact') === '1' ? '40' : '50')),
+    side_width: (localStorage.getItem('enzli.header_layout') || 'classic') === 'sidebar' ? 46 : 0,
+    side_right: false,
+    ai_width: localStorage.getItem('enzli.ai_open') === '1' ? 350 : 0,
     download_dir: localStorage.getItem('enzli.dl_dir') || '',
     extensions: extPaths,
     zoom: 1,
@@ -446,8 +450,17 @@ export default function App() {
   const [headerH, setHeaderH] = useState(() => Number(localStorage.getItem('enzli.header_h') || (localStorage.getItem('enzli.compact') === '1' ? '40' : '50')));
   const [tabWidth, setTabWidth] = useState(() => localStorage.getItem('enzli.tab_width') || 'normal');
   const [tabClose, setTabClose] = useState(() => localStorage.getItem('enzli.tab_close') || 'always');
+  const [sbBadge, setSbBadge] = useState(() => localStorage.getItem('enzli.sidebar_folder_badge') !== '0');
+  const [sbAddPos, setSbAddPos] = useState(() => localStorage.getItem('enzli.sidebar_add_pos') || 'top');
   const [tabSleepIcon, setTabSleepIcon] = useState(() => localStorage.getItem('enzli.tab_sleep_icon') || 'always');
   const [addrWidth, setAddrWidth] = useState(() => localStorage.getItem('enzli.addr_width') || 'normal');
+  const [addrShape, setAddrShape] = useState(() => localStorage.getItem('enzli.addr_shape') || 'rounded');
+  const [headerPreset, setHeaderPreset] = useState(() => localStorage.getItem('enzli.header_preset') || 'enzli');
+  const [headerLayout, setHeaderLayout] = useState(() => (localStorage.getItem('enzli.header_layout') === 'island' ? 'classic' : localStorage.getItem('enzli.header_layout') || 'classic'));
+  const sidebarWidth = 46;
+  const [headerBtnSize, setHeaderBtnSize] = useState(() => localStorage.getItem('enzli.header_btn_size') || 'm');
+  const [navOrder, setNavOrder] = useState(() => loadOrderList('enzli.nav_order', DEFAULT_NAV_ITEMS));
+  const [rightOrder, setRightOrder] = useState(() => loadOrderList('enzli.right_order', DEFAULT_RIGHT_ITEMS));
   const [addrProg, setAddrProg] = useState(() => localStorage.getItem('enzli.addr_progress') !== '0');
   const [showHomeBtn, setShowHomeBtn] = useState(() => localStorage.getItem('enzli.home_btn') !== '0');
   const [showBmBtn, setShowBmBtn] = useState(() => localStorage.getItem('enzli.bm_btn') !== '0');
@@ -651,8 +664,24 @@ export default function App() {
       setShowCountBtn(localStorage.getItem('enzli.cnt_btn') !== '0');
       setHeaderH(Number(localStorage.getItem('enzli.header_h') || (localStorage.getItem('enzli.compact') === '1' ? '40' : '50')));
       setTabWidth(localStorage.getItem('enzli.tab_width') || 'normal');
-      setTabClose(localStorage.getItem('enzli.tab_close') || 'always'); setTabSleepIcon(localStorage.getItem('enzli.tab_sleep_icon') || 'always');
+      setTabClose(localStorage.getItem('enzli.tab_close') || 'always');
+      setSbBadge(localStorage.getItem('enzli.sidebar_folder_badge') !== '0');
+      setSbAddPos(localStorage.getItem('enzli.sidebar_add_pos') || 'top');
+      const nextAi = localStorage.getItem('enzli.ai_open') === '1';
+      setAiOpen(nextAi);
+      invoke('set_privacy_config', {
+        cfg: {
+          ...readPrivacyCfg(Number(localStorage.getItem('enzli.header_h') || (localStorage.getItem('enzli.compact') === '1' ? '40' : '50'))),
+          ai_width: nextAi ? 350 : 0,
+        },
+      }).catch(() => {}); setTabSleepIcon(localStorage.getItem('enzli.tab_sleep_icon') || 'always');
       setAddrWidth(localStorage.getItem('enzli.addr_width') || 'normal');
+      setAddrShape(localStorage.getItem('enzli.addr_shape') || 'rounded');
+      setHeaderPreset(localStorage.getItem('enzli.header_preset') || 'enzli');
+      setHeaderLayout(localStorage.getItem('enzli.header_layout') || 'classic');
+      setHeaderBtnSize(localStorage.getItem('enzli.header_btn_size') || 'm');
+      setNavOrder(loadOrderList('enzli.nav_order', DEFAULT_NAV_ITEMS));
+      setRightOrder(loadOrderList('enzli.right_order', DEFAULT_RIGHT_ITEMS));
       setAddrProg(localStorage.getItem('enzli.addr_progress') !== '0');
       setSuggestOn(localStorage.getItem('enzli.suggest') !== '0');
       setBms(loadJson('enzli.bookmarks', []));
@@ -698,7 +727,8 @@ export default function App() {
         doh_url: localStorage.getItem('enzli.doh') || '',
         download_dir: localStorage.getItem('enzli.dl_dir') || '',
         zoom: 1,
-        top_height: localStorage.getItem('enzli.compact') === '1' ? 40 : 50,
+        top_height: (localStorage.getItem('enzli.header_layout') || 'classic') === 'two_row' ? (Number(localStorage.getItem('enzli.header_h') || '50') === 40 ? 72 : Number(localStorage.getItem('enzli.header_h') || '50') === 58 ? 86 : 76) : Number(localStorage.getItem('enzli.header_h') || (localStorage.getItem('enzli.compact') === '1' ? '40' : '50')),
+        side_width: (localStorage.getItem('enzli.header_layout') || 'classic') === 'sidebar' ? 46 : 0,
         extensions: getExtPaths()
       }
     }).catch(() => {});
@@ -1061,7 +1091,9 @@ export default function App() {
             localStorage.setItem('enzli.proxy_service', svc);
             localStorage.setItem('enzli.proxy', 'socks5://127.0.0.1:10808');
             localStorage.setItem('enzli.proxy_bypass', buildBypassString(rMode, doms));
-            const topH = Number(localStorage.getItem('enzli.header_h') || (localStorage.getItem('enzli.compact') === '1' ? '40' : '50'));
+            const rawH = Number(localStorage.getItem('enzli.header_h') || (localStorage.getItem('enzli.compact') === '1' ? '40' : '50'));
+  const curLay = localStorage.getItem('enzli.header_layout') || 'classic';
+  const topH = curLay === 'island' ? (rawH === 40 ? 46 : rawH === 58 ? 62 : 54) : curLay === 'two_row' ? (rawH === 40 ? 72 : rawH === 58 ? 86 : 76) : rawH;
             await invoke('set_privacy_config', { cfg: readPrivacyCfg(topH) }).catch(() => {});
             syncVpnBtn();
             return;
@@ -1240,6 +1272,216 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey, true);
   }, [paletteOpen, activeId, tabs]);
 
+  const [aiOpen, setAiOpen] = useState(() => localStorage.getItem('enzli.ai_open') === '1');
+  const [sbHoverTip, setSbHoverTip] = useState<{ top: number; title: string; sub?: string; color?: string } | null>(null);
+  const sidebarNode = (
+    <aside onMouseLeave={() => setSbHoverTip(null)} className="w-[46px] shrink-0 bg-[#0b0b10] flex flex-col items-center px-1.5 py-2 select-none z-20">
+      {sbAddPos !== 'list' && (
+        <div className="pb-1.5 mb-1.5 border-b border-zinc-800/80">
+          <button
+            type="button"
+            onClick={() => addTab(NEWTAB)}
+            onMouseEnter={e => {
+              const r = e.currentTarget.getBoundingClientRect();
+              setSbHoverTip({ top: r.top, title: 'Новая вкладка', sub: 'Ctrl + T' });
+            }}
+            onMouseLeave={() => setSbHoverTip(null)}
+            className="w-8 h-8 rounded-lg hover:bg-zinc-800/90 text-zinc-400 hover:text-white flex items-center justify-center cursor-pointer shrink-0 transition"
+          >
+            <Plus className="w-4 h-4 shrink-0" />
+          </button>
+        </div>
+      )}
+      <div className="flex-1 w-full overflow-y-auto overflow-x-visible flex flex-col items-center gap-1.5">
+        {[
+          ...folders.flatMap(f => tabs.filter(x => x.folderId === f.id)),
+          ...tabs.filter(x => !x.folderId || !folders.some(f => f.id === x.folderId)),
+        ].map((t, i, orderedTabs) => {
+          const fld = t.folderId ? folders.find(f => f.id === t.folderId) : undefined;
+          const prevSame = i > 0 && t.folderId && orderedTabs[i - 1].folderId === t.folderId;
+          const fTabs = fld ? tabs.filter(x => x.folderId === fld.id) : [];
+          const showHdr = Boolean(fld && !prevSame);
+          const hiddenByFld = Boolean(fld?.collapsed && t.id !== activeId && t.id !== splitId);
+
+          return (
+            <React.Fragment key={t.id}>
+              {showHdr && fld && (
+                <div
+                  data-no-drag="true"
+                  data-side-folder-id={fld.id}
+                  onClick={e => {
+                    const r = e.currentTarget.getBoundingClientRect();
+                    if (fld.collapsed) {
+                      const popH = Math.min(340, 82 + fTabs.length * 32);
+                      openTabCtxOverlay({ kind: 'folder_peek', folderId: fld.id }, r.right + 6, r.top, 260, popH);
+                    } else {
+                      toggleFolderCollapse(fld.id);
+                    }
+                  }}
+                  onContextMenu={e => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const r = e.currentTarget.getBoundingClientRect();
+                    openTabCtxOverlay({ kind: 'folder', folderId: fld.id }, r.right + 6, r.top, 236, 336);
+                  }}
+                  onMouseEnter={e => {
+                    const r = e.currentTarget.getBoundingClientRect();
+                    setSbHoverTip({ top: r.top, title: fld.name, sub: `Папка · ${fTabs.length} вкл.`, color: fld.color });
+                  }}
+                  onMouseLeave={() => setSbHoverTip(null)}
+                  style={{
+                    borderColor: dragOverFolderId === fld.id ? 'var(--a)' : `${fld.color}75`,
+                    backgroundColor: dragOverFolderId === fld.id ? 'color-mix(in srgb, var(--a) 28%, transparent)' : `${fld.color}22`,
+                  }}
+                  className="relative w-8 h-8 rounded-lg border flex items-center justify-center cursor-pointer hover:brightness-110 shrink-0 transition"
+                >
+                  {renderFolderGlyph(fld.icon, fld.color, fTabs)}
+                  {sbBadge && (
+                    <span
+                      style={{ backgroundColor: fld.color }}
+                      className="absolute -bottom-1 -right-1 min-w-[14px] h-[14px] px-0.5 rounded-full text-[9px] font-bold leading-none text-black flex items-center justify-center shadow"
+                    >
+                      {fTabs.length}
+                    </span>
+                  )}
+                </div>
+              )}
+              {!hiddenByFld && (
+                <div
+                  data-no-drag="true"
+                  data-side-tab-id={t.id}
+                  onPointerDown={e => {
+                    if (e.button !== 0 || (e.target as HTMLElement).closest('button')) return;
+                    setActiveId(t.id);
+                    setPane('l');
+                    const sx = e.clientX, sy = e.clientY;
+                    let lastSwapY = sy;
+                    let hoverFld: string | null = null;
+                    const onMove = (ev: PointerEvent) => {
+                      if (!(ev.buttons & 1)) { stop(); return; }
+                      if (Math.hypot(ev.clientX - sx, ev.clientY - sy) <= 6) return;
+                      const fEls = Array.from(document.querySelectorAll<HTMLElement>('[data-side-folder-id]'));
+                      const hitFld = fEls.find(el => {
+                        const r = el.getBoundingClientRect();
+                        return ev.clientX >= r.left - 8 && ev.clientX <= r.right + 8 && ev.clientY >= r.top - 4 && ev.clientY <= r.bottom + 4;
+                      });
+                      let nextFld = hitFld?.dataset.sideFolderId || null;
+                      if (!nextFld) {
+                        const tEls = Array.from(document.querySelectorAll<HTMLElement>('[data-side-tab-id]'));
+                        const hitTab = tEls.find(el => {
+                          const tid = el.dataset.sideTabId;
+                          if (!tid || tid === t.id) return false;
+                          const r = el.getBoundingClientRect();
+                          return ev.clientX >= r.left - 8 && ev.clientX <= r.right + 8 && ev.clientY >= r.top && ev.clientY <= r.bottom;
+                        });
+                        if (hitTab?.dataset.sideTabId) {
+                          const targetTab = tabs.find(x => x.id === hitTab.dataset.sideTabId);
+                          if (targetTab?.folderId && targetTab.folderId !== t.folderId) nextFld = targetTab.folderId;
+                        }
+                      }
+                      hoverFld = nextFld;
+                      setDragOverFolderId(nextFld);
+                      if (!nextFld && Math.abs(ev.clientY - lastSwapY) > 22) {
+                        const dir = ev.clientY > lastSwapY ? 1 : -1;
+                        lastSwapY = ev.clientY;
+                        setTabs(prev => {
+                          const idx = prev.findIndex(x => x.id === t.id);
+                          const target = idx + dir;
+                          if (idx < 0 || target < 0 || target >= prev.length) return prev;
+                          if ((prev[idx].folderId || '') !== (prev[target].folderId || '')) return prev;
+                          const copy = [...prev];
+                          const [moved] = copy.splice(idx, 1);
+                          copy.splice(target, 0, moved);
+                          return copy;
+                        });
+                      }
+                    };
+                    const stop = () => {
+                      if (hoverFld) assignTabToFolder(t.id, hoverFld);
+                      else if (t.folderId) {
+                        const fEls = Array.from(document.querySelectorAll<HTMLElement>('[data-side-tab-id]')).filter(el => el.dataset.sideTabId && tabs.find(x => x.id === el.dataset.sideTabId)?.folderId === t.folderId);
+                        if (fEls.length > 0 && (lastSwapY < Math.min(...fEls.map(el => el.getBoundingClientRect().top)) - 14 || lastSwapY > Math.max(...fEls.map(el => el.getBoundingClientRect().bottom)) + 14)) {
+                          assignTabToFolder(t.id, undefined);
+                        }
+                      }
+                      hoverFld = null;
+                      setDragOverFolderId(null);
+                      window.removeEventListener('pointermove', onMove);
+                      window.removeEventListener('pointerup', stop);
+                      window.removeEventListener('pointercancel', stop);
+                    };
+                    window.addEventListener('pointermove', onMove);
+                    window.addEventListener('pointerup', stop);
+                    window.addEventListener('pointercancel', stop);
+                  }}
+                  onAuxClick={e => { if (e.button === 1) closeTab(t.id); }}
+                  onContextMenu={e => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const r = e.currentTarget.getBoundingClientRect();
+                    const h = Math.min(320, 145 + folders.length * 30 + (t.folderId ? 30 : 0));
+                    openTabCtxOverlay({ kind: 'tab', tabId: t.id }, r.right + 6, r.top, 228, h);
+                  }}
+                  onMouseEnter={e => {
+                    const r = e.currentTarget.getBoundingClientRect();
+                    let host = '';
+                    try { if (t.url && !t.url.startsWith('enzli://')) host = new URL(t.url).hostname.replace(/^www\./, ''); } catch {}
+                    setSbHoverTip({ top: r.top, title: t.title || 'Новая вкладка', sub: host || (t.url === NEWTAB ? 'Стартовая страница' : t.url), color: fld?.color });
+                  }}
+                  onMouseLeave={() => setSbHoverTip(null)}
+                  style={{
+                    borderBottomColor: fld ? fld.color : undefined,
+                    borderBottomWidth: fld ? '2px' : undefined,
+                  }}
+                  className={`group relative w-8 h-8 justify-center rounded-lg flex items-center text-xs cursor-pointer transition shrink-0 ${t.id === activeId ? 'bg-[#191926] text-white border border-(--a)/65 shadow-[0_0_10px_color-mix(in_srgb,var(--a)_22%,transparent)]' : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200 border border-transparent'}`}
+                >
+                  <Favicon url={t.url} className="w-4 h-4 shrink-0" />
+                  {tabClose !== 'hide' && (
+                    <button
+                      type="button"
+                      onClick={e => { e.stopPropagation(); closeTab(t.id); }}
+                      title="Закрыть вкладку"
+                      className="opacity-0 group-hover:opacity-100 absolute top-0 right-0 w-3.5 h-3.5 rounded-tr-lg rounded-bl-md bg-zinc-900/95 hover:bg-red-500 text-zinc-200 hover:text-white flex items-center justify-center transition-opacity cursor-pointer z-10"
+                    >
+                      <X className="w-2.5 h-2.5" />
+                    </button>
+                  )}
+                  {sleepingIds[t.id] && <span className="absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full bg-(--a)" />}
+                </div>
+              )}
+            </React.Fragment>
+          );
+        })}
+        {sbAddPos === 'list' && (
+          <button
+            type="button"
+            onClick={() => addTab(NEWTAB)}
+            onMouseEnter={e => {
+              const r = e.currentTarget.getBoundingClientRect();
+              setSbHoverTip({ top: r.top, title: 'Новая вкладка', sub: 'Ctrl + T' });
+            }}
+            onMouseLeave={() => setSbHoverTip(null)}
+            className="w-8 h-8 rounded-lg hover:bg-zinc-800/90 text-zinc-400 hover:text-white flex items-center justify-center cursor-pointer shrink-0 transition"
+          >
+            <Plus className="w-4 h-4 shrink-0" />
+          </button>
+        )}
+      </div>
+      {sbHoverTip && (
+        <div
+          style={{
+            top: Math.max(44, Math.min(sbHoverTip.top, window.innerHeight - 58)),
+            borderColor: sbHoverTip.color ? `${sbHoverTip.color}70` : 'color-mix(in srgb, var(--a) 45%, #27272a)',
+          }}
+          className="fixed left-[54px] z-[90] pointer-events-none px-2.5 py-1.5 rounded-lg bg-[#0e0e16]/95 border backdrop-blur-md shadow-[0_10px_28px_rgba(0,0,0,0.85)] max-w-[240px]"
+        >
+          <div className="text-[11.5px] font-medium text-white truncate">{sbHoverTip.title}</div>
+          {sbHoverTip.sub && <div className="text-[10px] text-zinc-400 truncate mt-0.5">{sbHoverTip.sub}</div>}
+        </div>
+      )}
+    </aside>
+  );
+
   return (
     <div className="h-full w-full flex flex-col text-zinc-100 select-none overflow-hidden bg-[#09090d]">
       <header
@@ -1254,9 +1496,9 @@ export default function App() {
             invoke<boolean>('win_control', { winId: WIN_ID, action: 'toggle_maximize' }).then(v => setMaximized(Boolean(v))).catch(() => {});
           }
         }}
-        className={`${headerH === 40 ? 'h-10' : headerH === 58 ? 'h-[58px]' : 'h-[50px]'} ${fs ? 'hidden!' : ''} px-2.5 flex items-center gap-2 bg-[#0b0b10] border-b border-zinc-800/90 shrink-0`}
+        className={`${headerLayout === 'two_row' ? (headerH === 40 ? 'h-[68px]' : headerH === 58 ? 'h-[86px]' : 'h-[76px]') + ' flex-wrap pt-1.5 px-0 gap-0 bg-[#08080d] border-b border-zinc-800/90' : (headerH === 40 ? 'h-10' : headerH === 58 ? 'h-[58px]' : 'h-[50px]') + (headerLayout === 'sidebar' ? ' px-2.5 gap-2 bg-[#0b0b10]' : ' px-2.5 gap-2 bg-[#0b0b10] border-b border-zinc-800/90')} ${fs ? 'hidden!' : ''} flex items-center shrink-0`}
       >
-        <div className="flex items-center gap-1 flex-1 min-w-0 overflow-hidden">
+        <div className={`items-center gap-1 min-w-0 overflow-hidden ${headerLayout === 'sidebar' ? 'hidden' : headerLayout === 'two_row' ? 'flex order-1 flex-1 self-end pl-2.5' : headerLayout === 'center' ? 'flex max-w-[36vw] shrink' : 'flex flex-1'}`}>
           {[
             ...folders.flatMap(f => tabs.filter(x => x.folderId === f.id)),
             ...tabs.filter(x => !x.folderId || !folders.some(f => f.id === x.folderId)),
@@ -1467,7 +1709,7 @@ export default function App() {
                 window.addEventListener('pointercancel', stop);
               }}
               title={tabWidth === 'icon' ? (t.title || 'Новая вкладка') : undefined}
-              className={`group relative flex items-center ${tabWidth === 'icon' ? 'w-8 justify-center px-1.5 shrink-0' : tabWidth === 'compact' ? 'gap-1.5 w-[104px] px-2 shrink-0' : 'gap-1.5 flex-1 min-w-[34px] max-w-[155px] px-2'} h-7 rounded-lg text-xs cursor-pointer transition-all ${t.id === activeId ? 'bg-[#161621] text-white border border-(--a)/50' : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200'}`}
+              className={`group relative flex items-center ${tabWidth === 'icon' ? 'w-8 justify-center px-1.5 shrink-0' : tabWidth === 'compact' ? 'gap-1.5 w-[104px] px-2 shrink-0' : 'gap-1.5 flex-1 min-w-[34px] max-w-[175px] px-2.5'} ${headerLayout === 'two_row' ? (headerPreset === 'chrome' ? 'h-8 rounded-t-xl rounded-b-none' : 'h-8 rounded-t-lg rounded-b-none') : 'h-7 rounded-lg'} text-xs cursor-pointer transition-all ${t.id === activeId ? (headerLayout === 'two_row' ? 'bg-[#13131d] text-white border-t border-x border-(--a)/65 shadow-[0_-2px_10px_color-mix(in_srgb,var(--a)_18%,transparent)] relative z-10 -mb-px' : 'bg-[#161621] text-white border border-(--a)/50') : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200'}`}
             >
               <Favicon url={t.url} className="w-3.5 h-3.5 shrink-0" />{Boolean(loadingTabs[t.id]) && <span className="pointer-events-none absolute left-0 bottom-0 h-[2px] bg-(--a) enzli-progress-fill" />}
               {tabWidth !== 'icon' && <span className={`truncate flex-1 ${sleepingIds[t.id] ? 'opacity-55' : ''}`}>{t.title || 'Новая вкладка'}</span>}
@@ -1486,27 +1728,48 @@ export default function App() {
             <Plus className="w-3.5 h-3.5" />
           </button>
         </div>
-        <div className="flex items-center gap-1 shrink-0 ml-auto">
-          <button type="button" onClick={() => step('back')} className="w-7 h-7 rounded hover:bg-zinc-800/80 flex items-center justify-center text-zinc-400 hover:text-white">
-            <ArrowLeft className="w-3.5 h-3.5" />
-          </button>
-          <button type="button" onClick={() => step('fwd')} className="w-7 h-7 rounded hover:bg-zinc-800/80 flex items-center justify-center text-zinc-400 hover:text-white">
-            <ArrowRight className="w-3.5 h-3.5" />
-          </button>
-          <button type="button" onClick={() => invoke('webview_reload', { label: act.id }).catch(() => {})} className="w-7 h-7 rounded hover:bg-zinc-800/80 flex items-center justify-center text-zinc-400 hover:text-white">
-            <RotateCw className={`w-3.5 h-3.5 transition-transform duration-300 ${loadingTabs[act.id] ? 'animate-spin text-(--a)' : ''}`} />
-          </button>
-          {showHomeBtn && (
-            <button type="button" onClick={() => open(localStorage.getItem('enzli.home_url') || NEWTAB)} className="w-7 h-7 rounded hover:bg-zinc-800/80 flex items-center justify-center text-zinc-400 hover:text-white">
-              <Home className="w-3.5 h-3.5" />
-            </button>
-          )}
-          {showBmBtn && (
-            <BookmarksDropdown
-              openMenu={menu === 'bm'}
-              onToggle={r => (menu === 'bm' ? openPopup('') : openPopup('bm', r))}
-            />
-          )}
+        <div className={`flex items-center gap-1.5 ${headerLayout === 'sidebar' ? (addrWidth === 'flex' ? 'flex-1 min-w-0 pr-2' : 'mx-auto shrink-0') : headerLayout === 'two_row' ? (headerH === 40 ? 'h-[36px]' : headerH === 58 ? 'h-[46px]' : 'h-[40px]') + ' order-3 flex-1 min-w-0 pl-2.5 pr-2 bg-[#13131d] border-t border-zinc-800/80' : headerLayout === 'center' ? 'mx-auto shrink-0' : 'shrink-0 ml-auto'}`}>
+          {navOrder.map(ni => {
+            if (!ni.on) return null;
+            const bCls = headerBtnSize === 's' ? 'w-6 h-6' : headerBtnSize === 'l' ? 'w-8 h-8' : 'w-7 h-7';
+            const iCls = headerBtnSize === 's' ? 'w-3 h-3' : headerBtnSize === 'l' ? 'w-4 h-4' : 'w-3.5 h-3.5';
+            if (ni.id === 'nav') {
+              return (
+                <React.Fragment key="nav">
+                  <button type="button" onClick={() => step('back')} className={`${bCls} rounded hover:bg-zinc-800/80 flex items-center justify-center text-zinc-400 hover:text-white cursor-pointer`}>
+                    <ArrowLeft className={iCls} />
+                  </button>
+                  <button type="button" onClick={() => step('fwd')} className={`${bCls} rounded hover:bg-zinc-800/80 flex items-center justify-center text-zinc-400 hover:text-white cursor-pointer`}>
+                    <ArrowRight className={iCls} />
+                  </button>
+                </React.Fragment>
+              );
+            }
+            if (ni.id === 'reload') {
+              return (
+                <button key="reload" type="button" onClick={() => invoke('webview_reload', { label: act.id }).catch(() => {})} className={`${bCls} rounded hover:bg-zinc-800/80 flex items-center justify-center text-zinc-400 hover:text-white cursor-pointer`}>
+                  <RotateCw className={`${iCls} transition-transform duration-300 ${loadingTabs[act.id] ? 'animate-spin text-(--a)' : ''}`} />
+                </button>
+              );
+            }
+            if (ni.id === 'home' && showHomeBtn) {
+              return (
+                <button key="home" type="button" onClick={() => open(localStorage.getItem('enzli.home_url') || NEWTAB)} className={`${bCls} rounded hover:bg-zinc-800/80 flex items-center justify-center text-zinc-400 hover:text-white cursor-pointer`}>
+                  <Home className={iCls} />
+                </button>
+              );
+            }
+            if (ni.id === 'bm' && showBmBtn) {
+              return (
+                <BookmarksDropdown
+                  key="bm"
+                  openMenu={menu === 'bm'}
+                  onToggle={r => (menu === 'bm' ? openPopup('') : openPopup('bm', r))}
+                />
+              );
+            }
+            return null;
+          })}
           <form ref={addrFormRef}
             onSubmit={e => {
               e.preventDefault();
@@ -1519,7 +1782,7 @@ export default function App() {
               setFocused(false);
               addrInputRef.current?.blur();
             }}
-            className={`relative overflow-hidden ${addrWidth === 'wide' ? 'w-[460px]' : addrWidth === 'flex' ? 'w-[42vw] max-w-[640px] min-w-[260px]' : 'w-[320px]'} flex items-center h-7 px-2.5 rounded-lg bg-[#14141c] border border-zinc-800 focus-within:border-(--a) gap-2 transition-[width] duration-200`}
+            className={`relative overflow-hidden ${(headerLayout === 'two_row' || headerLayout === 'sidebar') && addrWidth === 'flex' ? 'flex-1 min-w-[180px]' : addrWidth === 'compact' ? 'w-[240px]' : addrWidth === 'wide' ? 'w-[460px]' : addrWidth === 'flex' ? 'w-[36vw] max-w-[560px] min-w-[46px]' : 'w-[320px]'} flex items-center ${headerBtnSize === 's' ? 'h-6' : headerBtnSize === 'l' ? 'h-8' : 'h-7'} px-2.5 ${addrShape === 'sharp' ? 'rounded-sm' : addrShape === 'pill' ? 'rounded-full' : 'rounded-lg'} bg-[#14141c] border border-zinc-800 focus-within:border-(--a) gap-2 transition-all duration-200`}
           >
             {addrProg && Boolean(loadingTabs[act.id]) && <span className="pointer-events-none absolute left-0 top-0 bottom-0 bg-(--a)/15 enzli-progress-fill" />}<Search className="relative z-10 w-3.5 h-3.5 text-zinc-500 shrink-0" />
             <input ref={addrInputRef}
@@ -1567,36 +1830,65 @@ export default function App() {
             {extNotice}
           </div>
         )}
-        <div className="flex items-center gap-1 shrink-0">
-          <RightHeaderMenus
-            dls={dls} setDls={setDls} exts={exts} tabs={tabs}
-            activeId={activeId} showCountBtn={showCountBtn}
-            dlMenu={menu === 'dl'} extMenu={menu === 'ext'} vpnMenu={menu === 'vpn'} vpnVisible={vpnVisible} vpnActive={vpnActive}
-            tabsMenu={menu === 'tabs'} extPopupUrl={extPopupUrl}
-            onToggleDl={(r: DOMRect) => (menu === 'dl' ? openPopup('') : openPopup('dl', r))}
-            onToggleExt={(r: DOMRect) => { if (extPopupUrl) { closeAllOverlays(); return; } setExts(loadJson('enzli.chrome_exts', [])); menu === 'ext' ? openPopup('') : openPopup('ext', r); }}
-            onToggleVpn={(r: DOMRect) => (menu === 'vpn' ? openPopup('') : openPopup('vpn', r))}
-            onToggleTabs={(r: DOMRect) => (menu === 'tabs' ? openPopup('') : openPopup('tabs', r))}
-            onCloseAll={closeAllOverlays} onOpenUrl={open}
-            onAddTab={addTab} onSelectTab={setActiveId}
-            onCloseTab={closeTab} onSetExtPopup={setExtPopupUrl}
-          />
-          <button type="button" onClick={toggleSplit} title={splitTab ? 'Закрыть разделённый экран' : 'Разделить экран (Split View)'}
-            className={`w-7 h-7 rounded flex items-center justify-center cursor-pointer ${splitTab ? 'bg-(--a) text-black' : 'hover:bg-zinc-800/80 text-zinc-400 hover:text-white'}`}>
-            <Columns2 className="w-3.5 h-3.5" />
-          </button>
-          <button type="button" onClick={() => {
-              const ex = tabs.find(t => t.url === SETTINGS_URL);
-              if (ex) { setActiveId(ex.id); setPane('l'); }
-              else if (cur.url === NEWTAB) open(SETTINGS_URL);
-              else addTab(SETTINGS_URL);
-            }} title="Настройки" className="w-7 h-7 rounded hover:bg-zinc-800/80 flex items-center justify-center text-zinc-400 hover:text-white">
-            <Settings className="w-3.5 h-3.5" />
-          </button>
-          <button type="button" onClick={() => invoke('win_control', { winId: WIN_ID, action: 'minimize' }).catch(() => {})} className="w-8 h-7 rounded hover:bg-zinc-800/80 flex items-center justify-center text-zinc-400 hover:text-white">
+        <div className={`flex items-center gap-1 shrink-0 ${headerLayout === 'two_row' ? (headerH === 40 ? 'h-[36px]' : headerH === 58 ? 'h-[46px]' : 'h-[40px]') + ' order-4 pr-2.5 bg-[#13131d] border-t border-zinc-800/80' : headerLayout === 'island' ? 'ml-auto pl-2.5 py-1 rounded-l-full pointer-events-auto backdrop-blur-xl bg-[#11111a]/80 border-y border-l border-white/15 ring-1 ring-inset ring-white/10 shadow-[0_8px_24px_rgba(0,0,0,0.75)]' : ''}`}>
+          {(() => {
+            const bCls = headerBtnSize === 's' ? 'w-6 h-6' : headerBtnSize === 'l' ? 'w-8 h-8' : 'w-7 h-7';
+            const iCls = headerBtnSize === 's' ? 'w-3 h-3' : headerBtnSize === 'l' ? 'w-4 h-4' : 'w-3.5 h-3.5';
+            const cH = headerBtnSize === 's' ? 'h-6' : headerBtnSize === 'l' ? 'h-8' : 'h-7';
+            return rightOrder.map(ri => {
+              if (!ri.on) return null;
+              if (ri.id === 'dl' || ri.id === 'ext' || ri.id === 'vpn' || ri.id === 'tabs') {
+                return (
+                  <RightHeaderMenus
+                    key={ri.id}
+                    order={[ri]}
+                    btnCls={bCls}
+                    iconCls={iCls}
+                    countH={cH}
+                    dls={dls} setDls={setDls} exts={exts} tabs={tabs}
+                    activeId={activeId} showCountBtn={showCountBtn}
+                    dlMenu={menu === 'dl'} extMenu={menu === 'ext'} vpnMenu={menu === 'vpn'} vpnVisible={vpnVisible} vpnActive={vpnActive}
+                    tabsMenu={menu === 'tabs'} extPopupUrl={extPopupUrl}
+                    onToggleDl={(r: DOMRect) => (menu === 'dl' ? openPopup('') : openPopup('dl', r))}
+                    onToggleExt={(r: DOMRect) => { if (extPopupUrl) { closeAllOverlays(); return; } setExts(loadJson('enzli.chrome_exts', [])); menu === 'ext' ? openPopup('') : openPopup('ext', r); }}
+                    onToggleVpn={(r: DOMRect) => (menu === 'vpn' ? openPopup('') : openPopup('vpn', r))}
+                    onToggleTabs={(r: DOMRect) => (menu === 'tabs' ? openPopup('') : openPopup('tabs', r))}
+                    onCloseAll={closeAllOverlays} onOpenUrl={open}
+                    onAddTab={addTab} onSelectTab={setActiveId}
+                    onCloseTab={closeTab} onSetExtPopup={setExtPopupUrl}
+                  />
+                );
+              }
+              if (ri.id === 'split') {
+                return (
+                  <button key="split" type="button" onClick={toggleSplit} title={splitTab ? 'Закрыть разделённый экран' : 'Разделить экран (Split View)'}
+                    className={`${bCls} rounded flex items-center justify-center cursor-pointer ${splitTab ? 'bg-(--a) text-black' : 'hover:bg-zinc-800/80 text-zinc-400 hover:text-white'}`}>
+                    <Columns2 className={iCls} />
+                  </button>
+                );
+              }
+              if (ri.id === 'settings') {
+                return (
+                  <button key="settings" type="button" onClick={() => {
+                      const ex = tabs.find(t => t.url === SETTINGS_URL);
+                      if (ex) { setActiveId(ex.id); setPane('l'); }
+                      else if (cur.url === NEWTAB) open(SETTINGS_URL);
+                      else addTab(SETTINGS_URL);
+                    }} title="Настройки" className={`${bCls} rounded hover:bg-zinc-800/80 flex items-center justify-center text-zinc-400 hover:text-white cursor-pointer`}>
+                    <Settings className={iCls} />
+                  </button>
+                );
+              }
+              return null;
+            });
+          })()}
+        </div>
+        {headerLayout === 'two_row' && <div className="basis-full h-0 order-2" />}
+        <div className={`flex items-center gap-1 shrink-0 ${headerLayout === 'two_row' ? 'order-1 pr-2 self-center' : headerLayout === 'island' ? 'pr-2.5 py-1 rounded-r-full pointer-events-auto backdrop-blur-xl bg-[#11111a]/80 border-y border-r border-white/15 shadow-[0_8px_24px_rgba(0,0,0,0.75)] -ml-3 pl-1' : ''}`}>
+          <button type="button" onClick={() => invoke('win_control', { winId: WIN_ID, action: 'minimize' }).catch(() => {})} className="w-8 h-7 rounded hover:bg-zinc-800/80 flex items-center justify-center text-zinc-400 hover:text-white cursor-pointer">
             <Minus className="w-3.5 h-3.5" />
           </button>
-          <button type="button" onClick={() => { invoke<boolean>('win_control', { winId: WIN_ID, action: 'toggle_maximize' }).then(v => setMaximized(Boolean(v))).catch(() => {}); }} className="w-8 h-7 rounded hover:bg-zinc-800/80 flex items-center justify-center text-zinc-400 hover:text-white">
+          <button type="button" onClick={() => { invoke<boolean>('win_control', { winId: WIN_ID, action: 'toggle_maximize' }).then(v => setMaximized(Boolean(v))).catch(() => {}); }} className="w-8 h-7 rounded hover:bg-zinc-800/80 flex items-center justify-center text-zinc-400 hover:text-white cursor-pointer">
             {maximized ? <Copy className="w-3 h-3" /> : <Square className="w-3 h-3" />}
           </button>
           <button type="button" onClick={async () => {
@@ -1612,7 +1904,7 @@ export default function App() {
               }
               invoke('win_control', { winId: WIN_ID, action: 'close' }).catch(() => {});
             }
-          }} className="w-8 h-7 rounded hover:bg-red-500/80 flex items-center justify-center text-zinc-400 hover:text-white">
+          }} className="w-8 h-7 rounded hover:bg-red-500/80 flex items-center justify-center text-zinc-400 hover:text-white cursor-pointer">
             <X className="w-3.5 h-3.5" />
           </button>
         </div>
@@ -1622,7 +1914,9 @@ export default function App() {
           </div>
         )}
       </header>
-      <main onClick={closeAllOverlays} className="flex-1 relative overflow-hidden">
+      <div className="flex-1 flex min-h-0 overflow-hidden">
+        {headerLayout === 'sidebar' && !fs && sidebarNode}
+        <main onClick={closeAllOverlays} className="order-1 flex-1 relative overflow-hidden">
         <div style={{ width: splitTab ? `calc(${splitRatio * 100}% - 12px)` : '100%' }} onPointerDown={() => setPane('l')} className={`h-full relative overflow-hidden ${splitTab && act.id === cur.id ? 'border-t-[3px] border-(--a) ' : ''}bg-[#09090d]`}>
 {cur.url === NEWTAB && (
             <NewTabPage {...({ tabs, activeId, onSelectTab: setActiveId, onOpen: open, onOpenNewTab: (u: string) => addTab(u) } as any)} />
@@ -1659,8 +1953,61 @@ export default function App() {
         )}
         
         
-      </main>
-    
+        </main>
+        <AiCopilotPanel
+          open={aiOpen && !fs}
+            activeTabId={act.id}
+            activeTitle={act.title || 'Новая вкладка'}
+            activeUrl={act.url}
+            tabs={tabs}
+            onAction={(actCmd: AiBrowserAction) => {
+              if (actCmd.type === 'open') {
+                addTab(toUrl(actCmd.arg));
+              } else if (actCmd.type === 'search') {
+                addTab(toUrl(actCmd.arg));
+              } else if (actCmd.type === 'nav') {
+                const k = actCmd.arg;
+                if (k === 'newtab') addTab(NEWTAB);
+                else if (k === 'close') closeTab(act.id);
+                else if (k === 'reload') invoke('webview_reload', { label: act.id }).catch(() => {});
+                else if (k === 'back') invoke('webview_go_back', { label: act.id }).catch(() => {});
+                else if (k === 'forward') invoke('webview_go_forward', { label: act.id }).catch(() => {});
+              } else if (actCmd.type === 'internal') {
+                const map: Record<string, string> = {
+                  settings: SETTINGS_URL,
+                  history: 'enzli://history',
+                  downloads: 'enzli://downloads',
+                  bookmarks: 'enzli://bookmarks',
+                  extensions: 'enzli://extensions',
+                };
+                addTab(map[actCmd.arg] || SETTINGS_URL);
+              } else if (actCmd.type === 'bookmark') {
+                if (!bookmarked && isWeb(act.url)) toggleBm();
+              } else if (actCmd.type === 'find') {
+                invoke('find_in_tab', { label: act.id, query: actCmd.arg, forward: true, findNext: false }).catch(() => {});
+              } else if (actCmd.type === 'group') {
+                const [gNameRaw, gColorRaw, idsRaw] = actCmd.arg.split('|');
+                const gName = (gNameRaw || 'Группа ИИ').trim();
+                const gColor = (gColorRaw || '#7c3aed').trim();
+                const targetIds = (idsRaw || '').split(',').map(s => s.trim()).filter(Boolean);
+                const fid = `fld-${Date.now()}`;
+                setFolders(prev => {
+                  const nx = [...prev, { id: fid, name: gName, color: gColor, collapsed: false }];
+                  saveJson('enzli.folders', nx);
+                  return nx;
+                });
+                if (targetIds.length > 0) {
+                  setTabs(prev => prev.map(t => (targetIds.includes(t.id) ? { ...t, folderId: fid } : t)));
+                }
+              }
+            }}
+            onClose={() => {
+              setAiOpen(false);
+              localStorage.setItem('enzli.ai_open', '0');
+              invoke('set_privacy_config', { cfg: { ...readPrivacyCfg(Number(localStorage.getItem('enzli.header_h') || (localStorage.getItem('enzli.compact') === '1' ? '40' : '50'))), ai_width: 0 } }).catch(() => {});
+            }}
+        />
+      </div>
 
       <CommandPalette
         open={paletteOpen}

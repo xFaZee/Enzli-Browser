@@ -3,12 +3,14 @@ import { Moon, HardDrive, Rocket, Zap, ExternalLink, Sparkles, Fingerprint, Shie
 import { exportProfileBackup, importProfileBackup } from './settingsStore';
 import React, { useEffect, useState } from 'react';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
+import { emit } from '@tauri-apps/api/event';
 import { ENGINES } from './shared';
 import { ThemeStudioCard } from './ThemeStudioCard';
 import { ProxyVlessCard } from './ProxyVlessCard';
 import { SettingsMenuCard } from './SettingsMenuCard';
 import { WallpaperStudioCard } from './WallpaperStudioCard';
 import { HeaderBarCard } from './HeaderBarCard';
+import { DEFAULT_LAYOUT, LAYOUT_PRESETS, WidgetKey, readNtpLayout, writeNtpLayout } from './CustomLayoutBar';
 import { PrivacyLeakTesterCard } from './PrivacyLeakTesterCard';
 import { AboutUpdateCard } from './AboutUpdateCard';
 import { EnzliTheme, loadCustomThemes, captureAppearanceSnapshot, saveSnapshotToActiveTheme, applyTheme, BUILTIN_THEMES, getAllThemes, appearanceSig, markAppearanceSaved } from './themes';
@@ -23,7 +25,7 @@ function UiZoom() {
   return (
     <div className="pt-2 border-t border-zinc-800/80 flex items-center gap-3 text-xs">
       Масштаб интерфейса
-      <input type="range" min={0.8} max={1.5} step={0.1} value={z} onChange={e => invoke('set_ui_zoom', { zoom: Number(e.target.value) })} />
+      <input type="range" min={0.8} max={1.5} step={0.05} value={z} onChange={e => invoke('set_ui_zoom', { zoom: Number(e.target.value) })} />
       {Math.round(z * 100)}%
       <button type="button" onClick={() => invoke('set_ui_zoom', { zoom: 1 })} className="h-7 px-2.5 rounded border border-zinc-800 cursor-pointer">100%</button>
     </div>
@@ -33,14 +35,14 @@ function UiZoom() {
 function UiZoomCard() {
   const readZoom = () => {
     const v = Number(localStorage.getItem('enzli.ui_zoom') || localStorage.getItem('enzli.zoom') || '1');
-    return Number.isFinite(v) && v >= 0.8 && v <= 1.5 ? Math.round(v * 100) : 100;
+    return Number.isFinite(v) && v >= 0.8 && v <= 1.5 ? Math.round((v * 100) / 5) * 5 : 100;
   };
   const [applied, setApplied] = useState<number>(readZoom);
   const [draft, setDraft] = useState<number>(readZoom);
   const [dragging, setDragging] = useState(false);
 
   const commitZoom = (pct: number) => {
-    const clamped = Math.min(150, Math.max(80, Math.round(pct)));
+    const clamped = Math.min(150, Math.max(80, Math.round(pct / 5) * 5));
     const z = Math.round(clamped) / 100;
     setApplied(clamped);
     setDraft(clamped);
@@ -54,7 +56,7 @@ function UiZoomCard() {
     import('@tauri-apps/api/event').then(({ listen }) => {
       listen<number>('ui-zoom', e => {
         if (typeof e.payload === 'number') {
-          const pct = Math.round(e.payload * 100);
+          const pct = Math.round((e.payload * 100) / 5) * 5;
           setApplied(pct);
           setDraft(pct);
         }
@@ -75,9 +77,29 @@ function UiZoomCard() {
             {dragging && draft !== applied ? `Отпустите для применения (${draft}%)` : 'Фиксируется при отпускании · Ctrl + / − / 0'}
           </div>
         </div>
-        <span className="px-2 py-0.5 rounded bg-(--a)/15 border border-(--a)/50 text-xs font-mono font-semibold text-(--a) shrink-0">
-          {draft}%
-        </span>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            disabled={draft <= 80}
+            onClick={() => commitZoom(draft - 5)}
+            title="Уменьшить на 5%"
+            className="w-6 h-6 rounded bg-[#14141c] border border-zinc-800 hover:border-(--a)/60 disabled:opacity-35 text-xs text-zinc-200 cursor-pointer flex items-center justify-center"
+          >
+            −
+          </button>
+          <span className="px-2 py-0.5 rounded bg-(--a)/15 border border-(--a)/50 text-xs font-mono font-semibold text-(--a)">
+            {draft}%
+          </span>
+          <button
+            type="button"
+            disabled={draft >= 150}
+            onClick={() => commitZoom(draft + 5)}
+            title="Увеличить на 5%"
+            className="w-6 h-6 rounded bg-[#14141c] border border-zinc-800 hover:border-(--a)/60 disabled:opacity-35 text-xs text-zinc-200 cursor-pointer flex items-center justify-center"
+          >
+            +
+          </button>
+        </div>
       </div>
 
       <div className="relative h-6 flex items-center select-none">
@@ -288,7 +310,8 @@ export function SettingsPanel({ sec, onOpen }: { sec: string; onOpen?: (u: strin
         proxy: nx.proxy, proxy_user: nx.pUser, proxy_pass: nx.pPass,
         block_webrtc: nx.webrtc, block_trackers: nx.trackers, strip_referrer: nx.referrer,
         https_only: nx.httpsOnly, doh_url: nx.dohUrl,
-        top_height: ov.top_height ?? Number(localStorage.getItem('enzli.header_h') || ((ov.compact ?? compact) ? 40 : 50)),
+        top_height: ov.top_height ?? ((localStorage.getItem('enzli.header_layout') || 'classic') === 'two_row' ? (Number(localStorage.getItem('enzli.header_h') || '50') === 40 ? 68 : Number(localStorage.getItem('enzli.header_h') || '50') === 58 ? 86 : 76) : Number(localStorage.getItem('enzli.header_h') || (localStorage.getItem('enzli.compact') === '1' ? '40' : '50'))),
+        side_width: ov.side_width ?? ((localStorage.getItem('enzli.header_layout') || 'classic') === 'sidebar' ? 46 : 0),
         download_dir: localStorage.getItem('enzli.dl_dir') || '', extensions: extPaths, zoom: 1,
         proxy_bypass: nx.proxy_bypass,
         block_third_party_cookies: nx.block3pCookies,
@@ -311,6 +334,7 @@ export function SettingsPanel({ sec, onOpen }: { sec: string; onOpen?: (u: strin
     return (
       <AboutUpdateCard
         onOpenUrl={onOpen}
+        onOpenNewTab={(u: string) => emit('popup-action', { act: 'add_tab', val: u }).catch(() => {})}
         onExportBackup={async (pwd = '') => {
           const ok = await exportProfileBackup(pwd);
           if (ok) setMsg(pwd.trim() ? 'Зашифрованный бэкап .enzli сохранён' : 'Резервная копия .enzli сохранена');
@@ -992,17 +1016,6 @@ export function SettingsPanel({ sec, onOpen }: { sec: string; onOpen?: (u: strin
   return (
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
       <div className="lg:col-span-2 space-y-3">
-        {/* 1. Сводка состояния */}
-        <div className="p-3.5 rounded-lg bg-[#0c0c12] border border-zinc-800 space-y-2">
-          <div className="flex items-center justify-between"><div className="flex items-center gap-2.5"><div className="w-7 h-7 rounded-lg bg-(--a)/15 border border-(--a)/40 flex items-center justify-center shrink-0"><Activity className="w-3.5 h-3.5 text-(--a)" /></div><div className="text-xs font-semibold text-white">Сводка состояния Enzli Browser</div></div><span className="text-[10px] text-(--a) font-mono">● LIVE</span></div>
-          <div className="grid grid-cols-4 gap-2">
-            <div className="p-2 rounded bg-[#08080c] border border-zinc-800"><div className="text-[10px] text-zinc-500">Память WebView2</div><div className="text-xs font-mono font-semibold text-white mt-0.5">{stats.wvMb} МБ</div></div>
-            <div className="p-2 rounded bg-[#08080c] border border-zinc-800"><div className="text-[10px] text-zinc-500">Активные вкладки</div><div className="text-xs font-mono font-semibold text-white mt-0.5">{stats.act} / {stats.tot}</div></div>
-            <div className="p-2 rounded bg-[#08080c] border border-zinc-800"><div className="text-[10px] text-zinc-500">Enzli Shield</div><div className={`text-xs font-semibold mt-0.5 ${stats.shieldOn ? 'text-emerald-400' : 'text-zinc-500'}`}>{stats.shieldOn ? 'Активен' : 'Выкл'}</div></div>
-            <div className="p-2 rounded bg-[#08080c] border border-zinc-800"><div className="text-[10px] text-zinc-500">Zapret DPI</div><div className={`text-xs font-semibold mt-0.5 ${stats.zapOn ? 'text-emerald-400' : 'text-zinc-500'}`}>{stats.zapOn ? 'Активен' : 'Выкл'}</div></div>
-          </div>
-        </div>
-
         {/* 2. Скин и быстрый акцентный цвет */}
         <ThemeStudioCard
           themeId={themeId} setThemeId={(id: string) => { setThemeId(id); setDraftDirty(false); setLiveDraft(null); setTimeout(markSaved, 0); }}
@@ -1021,41 +1034,145 @@ export function SettingsPanel({ sec, onOpen }: { sec: string; onOpen?: (u: strin
         {/* 4. Меню настроек (пресеты + сворачиваемые опции) */}
         <SettingsMenuCard setMsg={setMsg} />
 
-        {/* 5. Стартовая страница, панель и шрифт */}
+        {/* 5. Единый центр стартовой страницы, сетки и стилей */}
         <div className="p-4 rounded-lg bg-[#0c0c12] border border-zinc-800 space-y-3">
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5"><div className="w-7 h-7 rounded-lg bg-(--a)/15 border border-(--a)/40 flex items-center justify-center shrink-0"><LayoutGrid className="w-3.5 h-3.5 text-(--a)" /></div><div>
-              <button type="button" onClick={() => { const n = !ntpOpen; setNtpOpen(n); localStorage.setItem('enzli.sec_ntp_open', n ? '1' : '0'); }} className="text-xs font-semibold text-white hover:text-(--a) flex items-center gap-1.5 text-left cursor-pointer"><span>Стартовая страница и виджеты</span>{ntpOpen ? <ChevronDown className="w-3.5 h-3.5 text-zinc-400" /> : <ChevronRight className="w-3.5 h-3.5 text-(--a)" />}</button>
-              <div className="text-[11px] text-zinc-400 mt-0.5">Видимость блоков и свободная расстановка сетки на enzli://newtab</div>
-            </div></div>
+            <div className="flex items-center gap-2.5">
+              <div className="w-7 h-7 rounded-lg bg-(--a)/15 border border-(--a)/40 flex items-center justify-center shrink-0">
+                <LayoutGrid className="w-3.5 h-3.5 text-(--a)" />
+              </div>
+              <div>
+                <button type="button" onClick={() => { const n = !ntpOpen; setNtpOpen(n); localStorage.setItem('enzli.sec_ntp_open', n ? '1' : '0'); }} className="text-xs font-semibold text-white hover:text-(--a) flex items-center gap-1.5 text-left cursor-pointer">
+                  <span>Стартовая страница, сетка и стили</span>
+                  {ntpOpen ? <ChevronDown className="w-3.5 h-3.5 text-zinc-400" /> : <ChevronRight className="w-3.5 h-3.5 text-(--a)" />}
+                </button>
+                <div className="text-[11px] text-zinc-400 mt-0.5">Макет, виджеты, стиль плиток и живая расстановка</div>
+              </div>
+            </div>
             <button
               type="button"
               onClick={() => { localStorage.setItem('enzli.open_edit', '1'); window.dispatchEvent(new Event('enzli-ui-change')); onOpen?.('enzli://newtab'); }}
-              className="h-7 px-3 rounded bg-(--a) text-black font-semibold text-xs shrink-0 cursor-pointer hover:opacity-90 transition"
+              className="h-7 px-3 rounded-lg bg-(--a) text-black font-semibold text-xs shrink-0 cursor-pointer hover:opacity-90 transition"
             >
-              Сетка и стили
+              Редактор сетки ↗
             </button>
           </div>
-          {ntpOpen && (<div className="space-y-3 pt-1 border-t border-zinc-800/70">
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-            {[{ k: 'enzli.ntp_clock', label: 'Часы' }, { k: 'enzli.ntp_search', label: 'Поиск' }, { k: 'enzli.ntp_stats', label: 'CPU / ОЗУ' }, { k: 'enzli.ntp_tiles', label: 'Плитки' }].map(w => {
-              const on = localStorage.getItem(w.k) !== '0';
-              return (
-                <button key={w.k} type="button" onClick={() => { localStorage.setItem(w.k, on ? '0' : '1'); window.dispatchEvent(new Event('enzli-ui-change')); setTick(t => t + 1); }} className={`p-2 rounded border text-left flex items-center justify-between cursor-pointer ${on ? 'border-(--a)/60 bg-(--a)/10 text-white' : 'border-zinc-800 bg-[#08080c] text-zinc-500'}`}>
-                  <span className="text-xs">{w.label}</span><span className="text-[10px] font-medium">{on ? 'Вкл' : 'Выкл'}</span>
-                </button>
-              );
-            })}
-          </div>
-          <div className="pt-2.5 border-t border-zinc-800/80 space-y-2">
-            <div className="text-xs font-medium text-white">Шрифт интерфейса</div>
-            <div className="grid grid-cols-3 gap-2">
-              {[{ id: '', n: 'Системный UI' }, { id: 'font-geo', n: 'Geometric' }, { id: 'font-tech', n: 'Tech Mono' }, { id: 'font-code', n: 'JetBrains Code' }, { id: 'font-serif', n: 'Editorial Serif' }, { id: 'font-round', n: 'Soft Round' }].map(f => (
-                <button key={f.id} type="button" onClick={() => { setFont(f.id); localStorage.setItem('enzli.font', f.id); document.body.classList.remove('font-tech', 'font-geo', 'font-serif', 'font-code', 'font-round'); if (f.id) document.body.classList.add(f.id); window.dispatchEvent(new Event('enzli-ui-change')); }} className={`h-7 px-2.5 rounded border text-xs cursor-pointer ${font === f.id ? 'border-(--a) bg-(--a)/15 text-white' : 'border-zinc-800 bg-[#08080c] text-zinc-400'}`}>{f.n}</button>
-              ))}
+
+          {ntpOpen && (
+            <div className="space-y-3 pt-2 border-t border-zinc-800/70">
+              <div className="space-y-1">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] text-zinc-400">Макет новой вкладки</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      localStorage.setItem('enzli.ntp_preset', 'center');
+                      writeNtpLayout(DEFAULT_LAYOUT);
+                      setTick(t => t + 1);
+                      setMsg('Сетка сброшена по центру');
+                    }}
+                    className="text-[10px] text-(--a) hover:underline cursor-pointer"
+                  >
+                    Сбросить позиции
+                  </button>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {LAYOUT_PRESETS.map(p => {
+                    const curM = localStorage.getItem('enzli.ntp_preset') || 'center';
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => {
+                          localStorage.setItem('enzli.ntp_preset', p.id);
+                          const curL = readNtpLayout();
+                          writeNtpLayout(p.build(curL));
+                          setTick(t => t + 1);
+                        }}
+                        className={`py-1.5 px-1.5 rounded border text-[11px] cursor-pointer ${curM === p.id ? 'border-(--a) bg-(--a)/15 text-white font-medium' : 'border-zinc-800 bg-[#08080c] text-zinc-400'}`}
+                      >
+                        {p.id === 'wallpaper' ? 'Фокус на обои' : p.id === 'dashboard' ? 'Дашборд' : 'Центр'}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <div className="text-[11px] text-zinc-400">Виджеты на стартовой</div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {([
+                    { k: 'clock', label: 'Часы' },
+                    { k: 'search', label: 'Поиск' },
+                    { k: 'stats', label: 'CPU / ОЗУ' },
+                    { k: 'tiles', label: 'Плитки' },
+                    { k: 'notes', label: 'Заметки' },
+                    { k: 'recent', label: 'Недавние' },
+                  ] as { k: WidgetKey; label: string }[]).map(w => {
+                    const curL = readNtpLayout();
+                    const on = curL.widgets[w.k]?.visible !== false;
+                    return (
+                      <button
+                        key={w.k}
+                        type="button"
+                        onClick={() => {
+                          const fresh = readNtpLayout();
+                          const prevW = fresh.widgets[w.k] || { x: 0, y: 0, scale: 1, visible: true };
+                          writeNtpLayout({
+                            ...fresh,
+                            widgets: { ...fresh.widgets, [w.k]: { ...prevW, visible: !on } },
+                          });
+                          setTick(t => t + 1);
+                        }}
+                        className={`px-2 py-1.5 rounded border text-left flex items-center justify-between cursor-pointer ${on ? 'border-(--a)/60 bg-(--a)/10 text-white' : 'border-zinc-800 bg-[#08080c] text-zinc-500'}`}
+                      >
+                        <span className="text-[11px]">{w.label}</span>
+                        <span className="text-[10px] font-medium">{on ? 'Вкл' : 'Выкл'}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <div className="text-[11px] text-zinc-400">Стиль быстрых плиток</div>
+                <div className="grid grid-cols-5 gap-1">
+                  {([
+                    { id: 'card', l: 'Карточки' },
+                    { id: 'icon', l: 'Иконки' },
+                    { id: 'pill', l: 'Капсулы' },
+                    { id: 'cyber', l: 'Кибер' },
+                    { id: 'list', l: 'Список' },
+                  ] as const).map(st => {
+                    const curS = readNtpLayout().tileStyle || 'card';
+                    return (
+                      <button
+                        key={st.id}
+                        type="button"
+                        onClick={() => {
+                          const fresh = readNtpLayout();
+                          writeNtpLayout({ ...fresh, tileStyle: st.id });
+                          setTick(t => t + 1);
+                        }}
+                        className={`py-1.5 px-1 rounded border text-[11px] cursor-pointer ${curS === st.id ? 'border-(--a) bg-(--a)/15 text-white font-medium' : 'border-zinc-800 bg-[#08080c] text-zinc-400'}`}
+                      >
+                        {st.l}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="pt-2 border-t border-zinc-800/80 space-y-1.5">
+                <div className="text-[11px] text-zinc-400">Шрифт интерфейса</div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {[{ id: '', n: 'Системный UI' }, { id: 'font-geo', n: 'Geometric' }, { id: 'font-tech', n: 'Tech Mono' }, { id: 'font-code', n: 'JetBrains Code' }, { id: 'font-serif', n: 'Editorial Serif' }, { id: 'font-round', n: 'Soft Round' }].map(f => (
+                    <button key={f.id} type="button" onClick={() => { setFont(f.id); localStorage.setItem('enzli.font', f.id); document.body.classList.remove('font-tech', 'font-geo', 'font-serif', 'font-code', 'font-round'); if (f.id) document.body.classList.add(f.id); window.dispatchEvent(new Event('enzli-ui-change')); }} className={`h-7 px-2 rounded border text-[11px] cursor-pointer ${font === f.id ? 'border-(--a) bg-(--a)/15 text-white' : 'border-zinc-800 bg-[#08080c] text-zinc-400'}`}>{f.n}</button>
+                  ))}
+                </div>
+              </div>
             </div>
-          </div>
-          </div>)}
+          )}
         </div>
       </div>
 
@@ -1066,27 +1183,75 @@ export function SettingsPanel({ sec, onOpen }: { sec: string; onOpen?: (u: strin
             <span className="text-xs font-medium text-white">Предпросмотр активного скина</span>
             <span className="text-[10px] text-(--a) font-medium truncate max-w-[120px]">{(liveDraft?.name || getAllThemes().find(x => x.id === themeId)?.name || 'Obsidian Void')}</span>
           </div>
-          <div
-            style={{ backgroundImage: previewArt ? `url("${previewArt}")` : undefined, backgroundSize: 'cover', backgroundPosition: 'center' }}
-            className={`${font} rounded-lg border border-zinc-800 overflow-hidden bg-[#09090d]`}
-          >
-            <div className="h-7 px-2.5 bg-[#0b0b10]/90 backdrop-blur-sm border-b border-zinc-800 flex items-center gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-red-500/70" />
-              <span className="w-2 h-2 rounded-full bg-amber-500/70" />
-              <span className="w-2 h-2 rounded-full bg-emerald-500/70" />
-              <div className="ml-2 px-2 py-0.5 rounded bg-[#14141c] text-[10px] text-zinc-200 border border-(--a)/50">Enzli Tab</div>
-            </div>
-            <div className="p-3.5 space-y-2 bg-black/25 backdrop-blur-[2px]">
-              <div className="h-7 px-2.5 rounded bg-[#14141c]/90 border border-zinc-800 flex items-center justify-between text-[10px] text-zinc-300">
-                <span>enzli://newtab</span>
-                <span className="text-(--a) font-medium">● LIVE</span>
+          {(() => {
+            const pLay = localStorage.getItem('enzli.header_layout') || 'classic';
+            const pNtp = localStorage.getItem('enzli.ntp_preset') || 'center';
+            const showClk = localStorage.getItem('enzli.ntp_clock') !== '0';
+            const showTiles = localStorage.getItem('enzli.ntp_tiles') !== '0';
+            return (
+              <div
+                style={{ backgroundImage: previewArt ? `url("${previewArt}")` : undefined, backgroundSize: 'cover', backgroundPosition: 'center' }}
+                className={`${font} rounded-lg border border-zinc-800 overflow-hidden bg-[#09090d]`}
+              >
+                {pLay === 'two_row' ? (
+                  <div className="bg-[#0b0b10]/95 border-b border-zinc-800">
+                    <div className="h-5 px-2 flex items-center gap-1.5 border-b border-zinc-800/70">
+                      <span className="w-1.5 h-1.5 rounded-full bg-red-500/70" />
+                      <span className="w-1.5 h-1.5 rounded-full bg-amber-500/70" />
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500/70" />
+                      <div className="ml-1 px-2 py-0.2 rounded bg-[#14141c] text-[9px] text-zinc-200 border border-(--a)/50">Chrome Tab</div>
+                    </div>
+                    <div className="h-5 px-2 flex items-center">
+                      <div className="w-full h-3.5 px-2 rounded-full bg-[#14141c] border border-zinc-800 text-[8.5px] text-zinc-400 flex items-center">enzli://newtab</div>
+                    </div>
+                  </div>
+                ) : pLay === 'sidebar' ? (
+                  <div className="h-6 px-2 bg-[#0b0b10] flex items-center gap-1.5">
+                    <span className="w-1.5 h-1.5 rounded-full bg-red-500/70" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-amber-500/70" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500/70" />
+                    <div className="ml-1 flex-1 h-4 px-2 rounded-full bg-[#14141c] border border-zinc-800 text-[8.5px] text-zinc-300 flex items-center justify-between">
+                      <span>enzli://newtab</span>
+                      <span className="text-(--a) font-semibold">SIDEBAR</span>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="h-6 px-2 bg-[#0b0b10]/95 border-b border-zinc-800 flex items-center gap-1.5">
+                    <span className="w-1.5 h-1.5 rounded-full bg-red-500/70" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-amber-500/70" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500/70" />
+                    <div className="ml-1 px-1.5 py-0.5 rounded bg-[#14141c] text-[9px] text-zinc-200 border border-(--a)/50">Enzli Tab</div>
+                    <div className="ml-auto px-2 py-0.5 rounded bg-[#14141c] border border-zinc-800 text-[8.5px] text-zinc-400">enzli://newtab</div>
+                  </div>
+                )}
+
+                <div className="flex min-h-[88px]">
+                  {pLay === 'sidebar' && (
+                    <div className="w-7 bg-[#0b0b10] flex flex-col items-center py-1.5 gap-1 shrink-0">
+                      <span className="w-4 h-4 rounded bg-(--a)/25 border border-(--a)/60" />
+                      <span className="w-4 h-4 rounded bg-zinc-800/80" />
+                      <span className="w-4 h-4 rounded bg-zinc-800/50" />
+                    </div>
+                  )}
+                  <div className={`flex-1 p-2.5 space-y-1.5 bg-black/25 backdrop-blur-[2px] ${pLay === 'sidebar' ? 'border-t border-l border-zinc-800/80 rounded-tl-lg' : ''}`}>
+                    {showClk && (
+                      <div className={`text-[12px] font-bold text-white tracking-tight ${pNtp === 'center' ? 'text-center' : 'text-left'}`}>19:15</div>
+                    )}
+                    <div className="h-5 px-2 rounded bg-[#14141c]/90 border border-zinc-800 flex items-center justify-between text-[9px] text-zinc-300">
+                      <span>{pNtp === 'dashboard' ? 'Дашборд' : pNtp === 'focus' ? 'Фокус на обои' : 'Центр'}</span>
+                      <span className="text-(--a) font-medium">● LIVE</span>
+                    </div>
+                    {showTiles && (
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <div className="p-1.5 rounded bg-[#0c0c12]/90 border border-zinc-800 text-[9px] text-zinc-200">Карточка · Aa</div>
+                        <div className="p-1.5 rounded bg-(--a)/20 border border-(--a)/60 text-[9px] text-white font-medium">Акцент</div>
+                      </div>
+                    )}
+                  </div>
+                </div>
               </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div className="p-2 rounded bg-[#0c0c12]/90 border border-zinc-800 text-[10px] text-zinc-200">Карточка · Aa</div>
-                <div className="p-2 rounded bg-(--a)/20 border border-(--a)/60 text-[10px] text-white font-medium">Акцент</div>
-              </div>
-            </div>
-          </div>
+            );
+          })()}
           <div className="flex items-center gap-1.5">
           {hasUnsaved && (
             <button

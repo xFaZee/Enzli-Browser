@@ -124,7 +124,7 @@ pub fn retain(app: &tauri::AppHandle, visible: &[Option<String>]) {
 
 #[tauri::command]
 pub fn set_ui_zoom(app: tauri::AppHandle, zoom: f64) {
-    let z = (zoom.clamp(0.8, 1.5) * 10.0).round() / 10.0;
+    let z = (zoom.clamp(0.8, 1.5) * 20.0).round() / 20.0;
     app.state::<View>().0.lock().unwrap().zoom = z;
     for l in ["ui", "header-popup", "find-bar"] {
         if let Some(wv) = app.get_webview(l) { let _ = wv.set_zoom(z); }

@@ -9,7 +9,7 @@ import {
 import { ThemeCanvas } from './ThemeCanvas';
 import { getEffectiveDimming, loadWallpaperCfg } from './wallpaperCfg';
 import {
-  CustomLayoutBar, DEFAULT_LAYOUT, PageLayoutState, WidgetKey
+  CustomLayoutBar, DEFAULT_LAYOUT, PageLayoutState, WidgetKey, readNtpLayout, writeNtpLayout
 } from './CustomLayoutBar';
 import { Favicon, Tab, hostOf, loadJson } from './shared';
 
@@ -63,16 +63,18 @@ export default function NewTabPage({
 
   const [editMode, setEditMode] = useState(() => { const v = localStorage.getItem('enzli.open_edit') === '1'; if (v) localStorage.removeItem('enzli.open_edit'); return v; });
   const [selWidget, setSelWidget] = useState<WidgetKey>('clock');
-  const [layout, setLayout] = useState<PageLayoutState>(loadLayout);
+  const [layout, setLayout] = useState<PageLayoutState>(readNtpLayout);
   const [snapX, setSnapX] = useState(false);
   const [dragTileIdx, setDragTileIdx] = useState<number | null>(null);
   const [vp, setVp] = useState(() => ({ w: window.innerWidth, h: window.innerHeight }));
   const dragRef = useRef<{ k: WidgetKey; startX: number; startY: number; origX: number; origY: number } | null>(null);
 
   useEffect(() => {
+    const syncNtp = () => setLayout(readNtpLayout());
+    window.addEventListener('enzli-ui-change', syncNtp);
     const onResize = () => setVp({ w: window.innerWidth, h: window.innerHeight });
     window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
+    return () => { window.removeEventListener('enzli-ui-change', syncNtp); window.removeEventListener('resize', onResize); };
   }, []);
 
   const toRelative = (st: PageLayoutState): PageLayoutState => {
@@ -89,6 +91,11 @@ export default function NewTabPage({
   };
 
   const saveLayout = (next: PageLayoutState) => {
+    const saved = writeNtpLayout(next);
+    setLayout(saved);
+    return;
+  };
+  const _legacySaveLayout = (next: PageLayoutState) => {
     const W = Math.max(320, window.innerWidth);
     const H = Math.max(320, window.innerHeight);
     const wMap = { ...next.widgets };
@@ -564,7 +571,7 @@ export default function NewTabPage({
       {editMode && (
         <CustomLayoutBar
           layout={layout} selected={selWidget} onSelect={setSelWidget}
-          onUpdate={saveLayout} onReset={() => saveLayout(DEFAULT_LAYOUT)} onDone={() => setEditMode(false)}
+          onUpdate={saveLayout} onReset={() => saveLayout(DEFAULT_LAYOUT)} onDone={() => setEditMode(false)} onOpenSettings={() => { localStorage.setItem('enzli.settings_sec', 'appearance'); onOpen('enzli://settings'); }}
         />
       )}
     </main>

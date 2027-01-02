@@ -1,13 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { FolderOpen, Ghost, Mail, Play, Radar, RefreshCw, ShieldCheck, Sparkles, Trash2, PowerOff } from 'lucide-react';
+import { Bot, FolderOpen, Ghost, Mail, Play, Radar, RefreshCw, ShieldCheck, Sparkles, Trash2, PowerOff } from 'lucide-react';
 import { loadJson, saveJson } from './shared';
 
 export function ExtensionsPanel() {
   const [fnFilter, setFnFilter] = useState<'all' | 'privacy' | 'network' | 'tools'>('all');
   const [extTab, setExtTab] = useState<'builtin' | 'catalog' | 'cws'>(() => (localStorage.getItem('enzli.ext_tab') as any) || 'builtin');
-  const [sysInstalled, setSysInstalled] = useState<string[]>(() => loadJson('enzli.sys_installed', ['burner', 'ghost', 'osint', 'shield', 'zapret']));
+  const [sysInstalled, setSysInstalled] = useState<string[]>(() => loadJson('enzli.sys_installed', ['shield', 'zapret']));
   const [sysBusyId, setSysBusyId] = useState<string | null>(null);
   const [chromeExts, setChromeExts] = useState<any[]>(() => loadJson('enzli.chrome_exts', []));
   const [cwsInput, setCwsInput] = useState('');
@@ -29,9 +29,10 @@ export function ExtensionsPanel() {
   const [shieldProgress, setShieldProgress] = useState('');
   const [wlInput, setWlInput] = useState('');
   const [pinShield, setPinShield] = useState(() => localStorage.getItem('enzli.pin_shield') !== '0');
-  const [pinOsint, setPinOsint] = useState(() => localStorage.getItem('enzli.pin_osint') !== '0');
-  const [pinGhost, setPinGhost] = useState(() => localStorage.getItem('enzli.pin_ghost') !== '0');
-  const [pinBurner, setPinBurner] = useState(() => localStorage.getItem('enzli.pin_burner') !== '0');
+  const [pinOsint, setPinOsint] = useState(() => localStorage.getItem('enzli.pin_osint') === '1');
+  const [pinGhost, setPinGhost] = useState(() => localStorage.getItem('enzli.pin_ghost') === '1');
+  const [pinBurner, setPinBurner] = useState(() => localStorage.getItem('enzli.pin_burner') === '1');
+  const [pinAi, setPinAi] = useState(() => localStorage.getItem('enzli.pin_ai') === '1');
   const [ghost, setGhost] = useState<any>({ enabled: false, persona: '', webgl_renderer: '', screen: '', cores: 8, memory: 16, user_agent: '', geo_preset: 'auto', geo_label: 'Системная геопозиция' });
   const refreshGhost = () => invoke<any>('ghost_status').then(g => { if (g) setGhost(g); }).catch(() => {});
   const [osintTarget, setOsintTarget] = useState('github.com');
@@ -126,6 +127,7 @@ export function ExtensionsPanel() {
     { id: 'osint', cat: 'tools', name: 'Enzli OSINT & Recon Radar', desc: 'Анализ IP, GEO, ASN, WAF, DNS и TLS-сертификатов сайта', size: '280 КБ' },
     { id: 'shield', cat: 'privacy', name: 'Enzli Shield (adblock-rust)', desc: 'Блокировщик рекламы, трекеров и майнеров (53 600+ правил)', size: '4.2 МБ' },
     { id: 'zapret', cat: 'network', name: 'Zapret DPI Bypass', desc: 'Обход DPI-блокировок YouTube и Discord с умным Watchdog', size: '6.8 МБ' },
+    { id: 'ai', cat: 'tools', name: 'Enzli AI Core', desc: 'ИИ-помощник по личному API: управление вкладками командами, пересказ и перевод', size: '0.4 МБ' },
   ];
 
   const removeSysModule = async (id: string) => {
@@ -133,6 +135,7 @@ export function ExtensionsPanel() {
     setSysInstalled(next);
     saveJson('enzli.sys_installed', next);
     if (id === 'burner') { setPinBurner(false); localStorage.setItem('enzli.pin_burner', '0'); }
+    if (id === 'ai') { setPinAi(false); localStorage.setItem('enzli.pin_ai', '0'); localStorage.setItem('enzli.ai_open', '0'); }
     if (id === 'ghost') { setPinGhost(false); localStorage.setItem('enzli.pin_ghost', '0'); await invoke('ghost_toggle', { enabled: false }).catch(() => {}); refreshGhost(); }
     if (id === 'osint') { setPinOsint(false); localStorage.setItem('enzli.pin_osint', '0'); }
     if (id === 'shield') { setPinShield(false); localStorage.setItem('enzli.pin_shield', '0'); await invoke('shield_toggle', { enabled: false }).catch(() => {}); }
@@ -158,6 +161,8 @@ export function ExtensionsPanel() {
         setPinOsint(true); localStorage.setItem('enzli.pin_osint', '1');
       } else if (id === 'burner') {
         setPinBurner(true); localStorage.setItem('enzli.pin_burner', '1');
+      } else if (id === 'ai') {
+        setPinAi(true); localStorage.setItem('enzli.pin_ai', '1');
       }
       const next = [...new Set([...sysInstalled, id])];
       setSysInstalled(next);
@@ -233,6 +238,37 @@ export function ExtensionsPanel() {
 
       {extTab === 'builtin' && (
         <div className="space-y-3">
+          {sysInstalled.includes('ai') && (fnFilter === 'all' || fnFilter === 'tools') && (
+            <div className="p-3.5 rounded-lg bg-[#0c0c12] border border-zinc-800 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-7 h-7 rounded-lg bg-(--a)/15 border border-(--a)/40 flex items-center justify-center shrink-0">
+                  <Bot className="w-3.5 h-3.5 text-(--a)" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-white">Enzli AI Core</div>
+                  <div className="text-[11px] text-zinc-400 truncate">По личному API · управление браузером командами · 0 МБ ОЗУ</div>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => { localStorage.setItem('enzli.ai_open', '1'); window.dispatchEvent(new Event('enzli-ui-change')); }}
+                  className="h-7 px-2.5 rounded bg-(--a) text-black font-semibold text-[11px] cursor-pointer hover:opacity-90"
+                >
+                  Открыть
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { const n = !pinAi; setPinAi(n); localStorage.setItem('enzli.pin_ai', n ? '1' : '0'); window.dispatchEvent(new Event('enzli-ui-change')); }}
+                  className={`h-7 px-2.5 rounded border text-[11px] shrink-0 cursor-pointer ${pinAi ? 'border-zinc-700 text-zinc-200 bg-zinc-900' : 'border-zinc-800 text-zinc-500'}`}
+                >
+                  {pinAi ? 'В Панели' : 'Скрыт'}
+                </button>
+                <button type="button" title="Удалить модуль" onClick={() => removeSysModule('ai')} className="h-7 px-2 rounded border border-zinc-800 hover:border-red-500/40 text-zinc-500 hover:text-red-400 cursor-pointer shrink-0 flex items-center justify-center transition"><Trash2 className="w-3.5 h-3.5" /></button>
+              </div>
+            </div>
+          )}
+
           {sysInstalled.includes('burner') && (fnFilter === 'all' || fnFilter === 'tools') && (
             <div className="p-3 rounded-lg bg-[#0c0c12] border border-zinc-800 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">

@@ -57,12 +57,20 @@ pub fn apply_win(app: &tauri::AppHandle, win_id: &str) {
     };
     let (fs, fs_tab) = if win_id == "main" { crate::view::full(app) } else { (false, None) };
     let z = crate::view::zoom(app);
-    let top = if fs { 0.0 } else { st.cfg.lock().unwrap().top_height * z };
+    let (cfg_top, cfg_side, cfg_side_right, cfg_ai) = {
+        let c = st.cfg.lock().unwrap();
+        (c.top_height, c.side_width, c.side_right, c.ai_width)
+    };
+    let top = if fs { 0.0 } else { cfg_top * z };
+    let side_w = if fs || win_id != "main" { 0.0 } else { cfg_side.max(0.0) * z };
+    let ai_w = if fs || win_id != "main" { 0.0 } else { cfg_ai.max(0.0) * z };
     let hidden = if win_id == "main" { *st.hidden.lock().unwrap() } else { false };
     let sf = win.scale_factor().unwrap_or(1.0);
     let isz = win.inner_size().unwrap_or_default();
-    let w = f64::from(isz.width) / sf;
+    let total_w = f64::from(isz.width) / sf;
     let total_h = f64::from(isz.height) / sf;
+    let base_x = if cfg_side_right { 0.0 } else { side_w };
+    let w = (total_w - side_w - ai_w).max(120.0);
     let y = top;
     let h = (total_h - top).max(0.0);
 
@@ -72,7 +80,7 @@ pub fn apply_win(app: &tauri::AppHandle, win_id: &str) {
     let ui_lbl = ui_label_for(win_id);
     if let Some(ui) = app.get_webview(&ui_lbl) {
         let _ = ui.set_position(LogicalPosition::new(0.0, 0.0));
-        let _ = ui.set_size(LogicalSize::new(w, ui_h));
+        let _ = ui.set_size(LogicalSize::new(total_w, ui_h));
         let _ = ui.show();
     }
 
@@ -92,9 +100,9 @@ pub fn apply_win(app: &tauri::AppHandle, win_id: &str) {
         if owner != win_id { continue; }
 
         let rect = if hidden { None }
-            else if let Some(t) = &fs_tab { (t == &label).then_some((0.0, w)) }
-            else if left.as_deref() == Some(label.as_str()) { Some((0.0, lw)) }
-            else if right.as_deref() == Some(label.as_str()) { Some((lw + gap, w - lw - gap)) }
+            else if let Some(t) = &fs_tab { (t == &label).then_some((0.0, total_w)) }
+            else if left.as_deref() == Some(label.as_str()) { Some((base_x, lw)) }
+            else if right.as_deref() == Some(label.as_str()) { Some((base_x + lw + gap, w - lw - gap)) }
             else { None };
 
         let sig = if let Some((x, pw)) = rect {

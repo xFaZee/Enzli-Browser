@@ -8,6 +8,7 @@ mod backdrop;
 mod view;
 mod tabdrag;
 mod extensions;
+mod ai;
 static POPUP_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static ZAP: Mutex<()> = Mutex::new(());
 use std::sync::atomic::Ordering::SeqCst;
@@ -33,6 +34,12 @@ struct PrivacyConfig {
     download_dir: String,
     zoom: f64,
     top_height: f64,
+    #[serde(default)]
+    side_width: f64,
+    #[serde(default)]
+    side_right: bool,
+    #[serde(default)]
+    ai_width: f64,
     #[serde(default)]
     extensions: Vec<String>,
     #[serde(default)]
@@ -81,6 +88,9 @@ impl Default for PrivacyConfig {
             download_dir: String::new(),
             zoom: 1.0,
             top_height: 50.0,
+            side_width: 0.0,
+            side_right: false,
+            ai_width: 0.0,
             extensions: Vec::new(),
             proxy_bypass: String::new(),
             block_third_party_cookies: false,
@@ -661,15 +671,17 @@ async fn get_site_icon(domain: String) -> Option<String> {
         if b64.len() > 40 { Some(format!("data:image/x-icon;base64,{}", b64)) } else { None }
     }).await.ok().flatten()
 }
-fn content_rect(win: &tauri::Window, top_h: f64) -> (f64, f64, f64, f64) {
+fn content_rect(win: &tauri::Window, top_h: f64, side_w: f64, ai_w: f64) -> (f64, f64, f64, f64) {
     let scale = win.scale_factor().unwrap_or(1.0);
     let size = win
         .inner_size()
         .map(|s| s.to_logical::<f64>(scale))
         .unwrap_or(tauri::LogicalSize::new(1280.0, 800.0));
+    let x = side_w.max(0.0);
+    let w = (size.width - x - ai_w.max(0.0)).max(120.0);
     let y = if top_h <= 0.0 { 0.0 } else { top_h.max(36.0) };
     let h = (size.height - y).max(100.0);
-    (0.0, y, size.width, h)
+    (x, y, w, h)
 }
 
 #[tauri::command]
@@ -798,7 +810,8 @@ fn ensure_tab_wv(
     }
     let parsed = url::Url::parse(&final_target)
         .unwrap_or_else(|_| url::Url::parse("https://duckduckgo.com").unwrap());
-    let (x, y, w, h) = content_rect(&win, cfg.top_height * view::zoom(app));
+    let z = view::zoom(app);
+    let (x, y, w, h) = content_rect(&win, cfg.top_height * z, cfg.side_width * z, cfg.ai_width * z);
     let app_title = app.clone();
     let lbl_title = label.to_string();
     let app_nav = app.clone();
@@ -1535,7 +1548,7 @@ async fn open_extension_popup(
         if let Some(old) = app2.get_webview("ext-popup") { let _ = old.close(); }
         let state = app2.state::<AppState>();
         let cfg = state.cfg.lock().unwrap().clone();
-        let (_, y, w, h) = content_rect(&win, cfg.top_height * view::zoom(&app2));
+        let (_, y, w, h) = content_rect(&win, cfg.top_height * view::zoom(&app2), 0.0, 0.0);
         let pw = 420.0_f64.min(w - 24.0);
         let ph = 560.0_f64.min(h - 24.0);
         let px = (w - pw - 88.0).max(12.0);
@@ -1552,7 +1565,7 @@ async fn open_extension_popup(
                                 if let Some(win) = app_sz.get_window("main") {
                                     let st = app_sz.state::<AppState>();
                                     let cfg = st.cfg.lock().unwrap().clone();
-                                    let (_, y, win_w, win_h) = content_rect(&win, cfg.top_height * view::zoom(&app_sz));
+                                    let (_, y, win_w, win_h) = content_rect(&win, cfg.top_height * view::zoom(&app_sz), 0.0, 0.0);
                                     let nw = rw.clamp(260.0, (win_w - 24.0).max(260.0));
                                     let nh = rh.clamp(160.0, (win_h - 24.0).max(160.0));
                                     let nx = (win_w - nw - 88.0).max(12.0);
@@ -1797,6 +1810,31 @@ fn zapret_stop_inner(state: &AppState) {
     }
 }
 
+static PAUSED_ZAPRET_PRESET: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+pub fn zapret_on_vpn_state(app: &tauri::AppHandle, vpn_active: bool) {
+    if vpn_active {
+        let cur_preset = ACTIVE_ZAPRET_PRESET.lock().unwrap().clone();
+        if !cur_preset.is_empty() && is_winws_running() {
+            *PAUSED_ZAPRET_PRESET.lock().unwrap() = cur_preset;
+            let st = app.state::<AppState>();
+            zapret_stop_inner(&st);
+            let _ = app.emit("zapret-watchdog", serde_json::json!({ "status": "paused_by_vpn" }));
+        }
+    } else {
+        let saved = {
+            let mut g = PAUSED_ZAPRET_PRESET.lock().unwrap();
+            std::mem::take(&mut *g)
+        };
+        if !saved.is_empty() && !is_winws_running() {
+            let app_c = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = zapret_start(app_c, saved, Some(true)).await;
+            });
+        }
+    }
+}
+
 static ZAPRET_EXCLUDE_RU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static ZAPRET_HEALING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -1875,7 +1913,7 @@ fn zapret_on_nav_result(app: &tauri::AppHandle, success: bool, is_user_cancel: b
         NAV_FAIL_STREAK.store(0, Ordering::SeqCst);
         return;
     }
-    if !is_winws_running() || ZAPRET_HEALING.load(Ordering::SeqCst) {
+    if !is_winws_running() || ZAPRET_HEALING.load(Ordering::SeqCst) || !PAUSED_ZAPRET_PRESET.lock().unwrap().is_empty() {
         return;
     }
     let fails = NAV_FAIL_STREAK.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1934,8 +1972,20 @@ fn spawn_zapret_watchdog(app: tauri::AppHandle) {
     });
 }
 
+fn is_external_vpn_running() -> bool {
+    let mut sys = sysinfo::System::new();
+    sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+    sys.processes().values().any(|p| {
+        let n = p.name().to_string_lossy().to_ascii_lowercase();
+        matches!(n.as_str(), "happ.exe" | "nekoray.exe" | "nekobox.exe" | "v2rayn.exe" | "clash-verge.exe" | "amneziawg.exe")
+    })
+}
+
 fn zapret_spawn_preset(state: &AppState, preset: &str) -> Result<(), String> {
     let _g = ZAP.lock().unwrap();
+    if is_external_vpn_running() {
+        ZAPRET_EXCLUDE_RU.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
     zapret_stop_inner(state);
     std::thread::sleep(std::time::Duration::from_millis(150));
     let root = find_zapret_root().ok_or_else(|| "Сначала установите Zapret".to_string())?;
@@ -3096,7 +3146,7 @@ pub fn run() {
             layout::set_layout, layout::navigate_tab_webview, layout::split_drag, layout::overlay, detach_tab_to_window, drag_win, win_control, find_in_tab, set_memory_saver,
             check_is_default_browser, set_as_default_browser, take_pending_open_urls,
             close_tab_webview, webview_go_back,
-            webview_go_forward, webview_reload, view::set_ui_zoom
+            webview_go_forward, webview_reload, view::set_ui_zoom, ai::ai_chat, ai::ai_extract_tab_text, ai::ai_report_context
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -221,6 +221,7 @@ pub fn vless_start(
     name: String,
 ) -> Result<(), String> {
     vless_stop_inner(&state);
+    crate::zapret_on_vpn_state(&app, true);
     let exe = xray_exe(&app);
     if !exe.exists() {
         return Err("Ядро Xray не установлено. Нажмите «Установить ядро Xray».".into());
@@ -362,8 +363,9 @@ pub fn pick_app_exe() -> Option<String> {
 }
 
 #[tauri::command]
-pub fn vless_stop(state: State<'_, VlessState>) {
+pub fn vless_stop(app: AppHandle, state: State<'_, VlessState>) {
     vless_stop_inner(&state);
+    crate::zapret_on_vpn_state(&app, false);
 }
 
 #[tauri::command]
